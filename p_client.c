@@ -1885,6 +1885,8 @@ void ClientBegin (edict_t *ent)
 		}
 	}
 
+	ent->client->pers.idle = 0;
+	ent->client->kpx_activate_held = false;
 	InitClientResp (ent->client);
 	ClientBeginDeathmatch (ent);
 	// make sure all view stuff is valid

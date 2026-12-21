@@ -3785,7 +3785,8 @@ void ClientCommand (edict_t *ent)
 	// JOSEPH 29-DEC-98
 	else if (Q_stricmp (cmd, "+activate") == 0)
 	{
-		if (ent->client && !ent->deadflag && ent->health > 0 && !ent->client->kpx_seen_btn_activate)
+		if (ent->client && !ent->deadflag && ent->health > 0
+			&& !ent->client->kpx_seen_btn_activate && !ent->client->kpx_client)
 			ent->client->kpx_activate_held = true;
 		Cmd_Activate_f (ent);
 	}
