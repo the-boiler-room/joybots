@@ -331,6 +331,7 @@ void InitGame (void)
 	g_entity_scale = gi.cvar ("g_entity_scale", "1", 0);
 	sv_allow_dm_entities = gi.cvar ("sv_allow_dm_entities", "1", 0);
 	g_unrestricted_keys = gi.cvar ("g_unrestricted_keys", "1", 0);
+	g_rat_no_damage = gi.cvar ("g_rat_no_damage", "1", 0);
 	sv_dm_cutscenes = gi.cvar ("sv_dm_cutscenes", "1", 0);
 	sv_dm_spawn_fix = gi.cvar ("sv_dm_spawn_fix", "1", 0);
 	cl_taunt_anim_fix = gi.cvar ("cl_taunt_anim_fix", "1", 0);

@@ -822,6 +822,7 @@ extern	cvar_t	*g_props_model;
 extern	cvar_t	*g_entity_scale;
 extern	cvar_t	*sv_allow_dm_entities;
 extern	cvar_t	*g_unrestricted_keys;
+extern	cvar_t	*g_rat_no_damage;
 extern	cvar_t	*sv_dm_cutscenes;
 extern	cvar_t	*sv_dm_spawn_fix;
 extern	cvar_t	*cl_taunt_anim_fix;

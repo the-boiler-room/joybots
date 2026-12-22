@@ -150,6 +150,7 @@ cvar_t	*jb_crash_bot_bomb;
 cvar_t	*crash_weap_order;
 cvar_t	*crash_round_hold;
 cvar_t	*sv_no_weapon_rng;
+cvar_t	*g_rat_no_damage;
 
 void SpawnEntities (char *mapname, char *entities, char *spawnpoint);
 void ClientThink (edict_t *ent, usercmd_t *cmd);

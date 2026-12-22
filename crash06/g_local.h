@@ -1089,6 +1089,7 @@ extern	cvar_t	*jb_crash_bot_bomb;
 extern	cvar_t	*crash_weap_order;
 extern	cvar_t	*crash_round_hold;
 extern	cvar_t	*sv_no_weapon_rng;
+extern	cvar_t	*g_rat_no_damage;
 
 void KPX_CrashBal_Init (void);
 void KPX_CrashBal_OnMapStart (void);

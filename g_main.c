@@ -114,6 +114,7 @@ cvar_t	*g_props_model;
 cvar_t	*g_entity_scale;
 cvar_t	*sv_allow_dm_entities;
 cvar_t	*g_unrestricted_keys;
+cvar_t	*g_rat_no_damage;
 cvar_t	*sv_dm_cutscenes;
 cvar_t	*sv_dm_spawn_fix;
 cvar_t	*cl_taunt_anim_fix;

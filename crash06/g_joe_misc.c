@@ -4471,6 +4471,9 @@ int check_rat_hit_player(edict_t *ent)
 	trace_t tr;
 	vec3_t	endpos, forward;
 
+	if (ent->dmg <= 0)
+		return false;
+
 	AngleVectors (ent->s.angles, forward, NULL, NULL);
 	VectorMA(ent->s.origin, 32, forward, endpos);
 	endpos[2] += 32;
@@ -4508,6 +4511,9 @@ int check_rat_hit_player(edict_t *ent)
 void rat_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf)
 {
 	if (!other->client)
+		return;
+
+	if (self->dmg <= 0)
 		return;
 
 	if (self->timestamp > level.time)
@@ -4667,7 +4673,7 @@ void SP_props_rat (edict_t *self)
 	self->takedamage = DAMAGE_YES;
 	self->cast_info.aiflags = AI_NOSTEP;
 
-	if (!self->dmg)
+	if (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))
 		self->dmg = 2;
 
 	if (!self->health)
@@ -4743,7 +4749,7 @@ void SP_props_rat_trigger (edict_t *self)
 	self->takedamage = DAMAGE_YES;
 	self->cast_info.aiflags = AI_NOSTEP;
 
-	if (!self->dmg)
+	if (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))
 		self->dmg = 2;
 
 	if (!self->health)
@@ -4890,7 +4896,7 @@ void SP_props_rat_spawner (edict_t *self)
 
 	self->fxdensity = self->deadticks; 
 
-	if (!self->dmg)
+	if (!self->dmg && !(g_rat_no_damage && g_rat_no_damage->value))
 		self->dmg = 2;
 
 	if (!self->health)
