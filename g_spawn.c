@@ -1165,6 +1165,7 @@ void SpawnEntities (char *mapname, char *entities, char *spawnpoint)
 	gi.ClearObjectBoundsCached();	// make sure we wipe the cached list
 
 	memset (&level, 0, sizeof(level));
+	KPX_DoorResetAll ();
 	KPX_CutsceneLevelReset ();
 	memset (g_edicts, 0, game.maxentities * sizeof (g_edicts[0]));
 

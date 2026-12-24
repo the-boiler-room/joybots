@@ -6,6 +6,12 @@
 static	edict_t		*current_player;
 static	gclient_t	*current_client;
 
+void P_ViewResetLevel (void)
+{
+	current_player = NULL;
+	current_client = NULL;
+}
+
 static	vec3_t	forward, right, up;
 float	xyspeed;
 

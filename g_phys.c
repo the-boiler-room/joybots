@@ -440,6 +440,18 @@ static void G_EnsurePushedCapacity (int min_cap)
 
 edict_t	*obstacle;
 
+void G_PhysResetLevel (void)
+{
+	obstacle = NULL;
+	if (pushed)
+	{
+		free (pushed);
+		pushed = NULL;
+	}
+	pushed_p = NULL;
+	pushed_cap = 0;
+}
+
 qboolean SV_PushObstacle(edict_t *pusher, edict_t *check, vec3_t move)
 {
 	edict_t *block;

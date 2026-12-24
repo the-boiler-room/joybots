@@ -415,7 +415,7 @@ void Think_Showgun (edict_t *ent)
 	index	= ITEM_INDEX (item);
 	// show icon and name on status bar
 	player->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-	player->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+	player->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 	player->client->pickup_msg_time = level.time + 5.5;
 }
 
@@ -874,7 +874,7 @@ void PawnDisplayOnHud (gitem_t *item, int index)
 	index = ITEM_INDEX (item);
 					
 	player->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-	player->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+	player->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 	player->client->pickup_msg_time = level.time + 2.0;
 }
 
@@ -1007,7 +1007,7 @@ void PawnGiveItem (edict_t *ent)
 			}
 
 			ent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-			ent->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+			ent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 			ent->client->pickup_msg_time = level.time + 2.0;
 		}
 		// cooling jacket for heavy machinegun
@@ -1020,7 +1020,7 @@ void PawnGiveItem (edict_t *ent)
 			item->icon = "/pics/h_heavymachinegun_cooling.tga";
 
 			ent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-			ent->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+			ent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 			ent->client->pickup_msg_time = level.time + 2.0;
 
 		}
@@ -1124,7 +1124,7 @@ void PawnGiveItem (edict_t *ent)
 			item = FindItem ("Large Health");
 			index = ITEM_INDEX (item);
 			ent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-			ent->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+			ent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 			ent->client->pickup_msg_time = level.time + 5.5;
 			
 			ent->health += 25;
@@ -1137,7 +1137,7 @@ void PawnGiveItem (edict_t *ent)
 			item = FindItem ("Small Health");
 			index = ITEM_INDEX (item);
 			ent->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-			ent->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+			ent->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 			ent->client->pickup_msg_time = level.time + 5.5;
 			
 			ent->health += 10;

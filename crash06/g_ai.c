@@ -3306,20 +3306,26 @@ AI_climb
   Called whenever a character is climbing a ladder
 =================
 */
+static edict_t *ai_climb_goal = NULL;
+
+void G_AIResetLevel (void)
+{
+	ai_climb_goal = NULL;
+}
+
 void AI_climb (edict_t *self)
 {
-	static edict_t *goal = NULL;
 	edict_t *save;
 	
-	if (!goal)
-		goal = G_Spawn();
+	if (!ai_climb_goal)
+		ai_climb_goal = G_Spawn();
 
 	save = self->goalentity;
-	self->goalentity = goal;
+	self->goalentity = ai_climb_goal;
 
-	VectorCopy (self->s.origin, goal->s.origin);
-	VectorCopy (self->s.angles, goal->s.angles);
-	goal->s.origin[2] += 20;
+	VectorCopy (self->s.origin, ai_climb_goal->s.origin);
+	VectorCopy (self->s.angles, ai_climb_goal->s.angles);
+	ai_climb_goal->s.origin[2] += 20;
 
 //	self->enemy = goal;
 

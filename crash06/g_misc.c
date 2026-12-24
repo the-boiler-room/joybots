@@ -5,6 +5,11 @@
 
 char num_flares;		// this also goes into the configstring, at the start of the lightflare section
 
+static vec3_t	kpx_light_orgs[KPX_DEFAULT_MAX_JUNIORS];
+static vec3_t	kpx_light_colors[KPX_DEFAULT_MAX_JUNIORS];
+static float	kpx_light_values[KPX_DEFAULT_MAX_JUNIORS];
+static byte		kpx_light_styles[KPX_DEFAULT_MAX_JUNIORS];
+
 /*QUAKED func_group (0 0 0) ?
 Used to group brushes together just for editor convenience.
 */
@@ -818,10 +823,17 @@ void SP_info_notnull (edict_t *self)
 
 void AddLightSource(edict_t *self)
 {
+	int max_juniors;
+	int idx;
+
 	if (!(self->spawnflags & DYNAMIC))
 		return;
 	
-	if (level.num_light_sources >= MAX_LIGHT_SOURCES)
+	max_juniors = KPX_MAX_JUNIORS();
+	if (max_juniors > KPX_DEFAULT_MAX_JUNIORS)
+		max_juniors = KPX_DEFAULT_MAX_JUNIORS;
+
+	if (level.num_light_sources >= max_juniors)
 	{
 		gi.dprintf("Warning: MAX_LIGHT_SOURCES exceeded\n");
 		return;
@@ -833,12 +845,19 @@ void AddLightSource(edict_t *self)
 	if (self->light_level < MIN_LIGHT_VALUE)
 		self->light_level = MIN_LIGHT_VALUE;
 
-	VectorCopy( self->s.origin, level.light_orgs[level.num_light_sources] );
-	VectorCopy( self->rotate, level.light_colors[level.num_light_sources] );
-	// light_values[num_light_sources] = ((float) self->light_level) * 3.0;
-	level.light_values[level.num_light_sources] = ((float) self->light_level * 1.5);
-	// level.light_radius[level.num_light_sources] = self->dmg_radius;
-	level.light_styles[level.num_light_sources] = self->style;
+	idx = level.num_light_sources;
+	VectorCopy( self->s.origin, kpx_light_orgs[idx] );
+	VectorCopy( self->rotate, kpx_light_colors[idx] );
+	kpx_light_values[idx] = ((float) self->light_level * 1.5);
+	kpx_light_styles[idx] = self->style;
+
+	if (idx < MAX_LIGHT_SOURCES)
+	{
+		VectorCopy( kpx_light_orgs[idx], level.light_orgs[idx] );
+		VectorCopy( kpx_light_colors[idx], level.light_colors[idx] );
+		level.light_values[idx] = kpx_light_values[idx];
+		level.light_styles[idx] = kpx_light_styles[idx];
+	}
 
 	level.num_light_sources++;
 
@@ -850,6 +869,7 @@ void LightConfigstrings ()
 	char	str[256];
 	char	fullstr[256];
 	int		i, inc, j;
+	int		cs_juniors = KPX_CS_JUNIORS();
 
 	fullstr[0] = str[0] = '\0';
 	inc = 0;
@@ -860,16 +880,16 @@ void LightConfigstrings ()
 
 		sprintf( str, 
 			"%5i %5i %5i %1.1f %1.1f %1.1f %4i %3i",		// "99999 99999 99999 9.9 9.9 9.9 9999 999"
-			(int)level.light_orgs[i][0], (int)level.light_orgs[i][1], (int)level.light_orgs[i][2],
-			level.light_colors[i][0], level.light_colors[i][1], level.light_colors[i][2],
-			(int)level.light_values[i],
-			(int)level.light_styles[i]);
+			(int)kpx_light_orgs[i][0], (int)kpx_light_orgs[i][1], (int)kpx_light_orgs[i][2],
+			kpx_light_colors[i][0], kpx_light_colors[i][1], kpx_light_colors[i][2],
+			(int)kpx_light_values[i],
+			(int)kpx_light_styles[i]);
 
 		strcat( fullstr, str );
 
 //		if (inc++)
 		{
-			gi.configstring (CS_JUNIORS + j++, fullstr );
+			gi.configstring (cs_juniors + j++, fullstr );
 
 			fullstr[0] = '\0';
 			inc = 0;
@@ -883,7 +903,7 @@ void LightConfigstrings ()
 	i -= 1;
 
 	if (inc)
-		gi.configstring (CS_JUNIORS + (int)floor(i/2), fullstr );
+		gi.configstring (cs_juniors + (int)floor(i/2), fullstr );
 }
 
 void UpdateDirLights( edict_t *self )
@@ -896,7 +916,7 @@ void UpdateDirLights( edict_t *self )
 	for (i=0; i<level.num_light_sources; i++)
 	{
 		
-		VectorSubtract( level.light_orgs[i], self->s.origin, vec );
+		VectorSubtract( kpx_light_orgs[i], self->s.origin, vec );
 
 // trivia reject 
 
@@ -907,11 +927,11 @@ void UpdateDirLights( edict_t *self )
 
 			length = VectorLength (vec);
 
-			if (((level.light_values[i]) - length) < 0)
+			if (((kpx_light_values[i]) - length) < 0)
 				continue;
 		}
 
-		if (!gi.inPVS(self->s.origin, level.light_orgs[i]))
+		if (!gi.inPVS(self->s.origin, kpx_light_orgs[i]))
 			continue;
 
 		{
@@ -921,7 +941,7 @@ void UpdateDirLights( edict_t *self )
 
 			VectorCopy (self->s.origin, spot1);
 			spot1[2] += self->viewheight;
-			VectorCopy (level.light_orgs[i], spot2);
+			VectorCopy (kpx_light_orgs[i], spot2);
 			trace = gi.trace (spot1, vec3_origin, vec3_origin, spot2, self, MASK_OPAQUE);
 			
 			if (trace.fraction != 1.0)
@@ -935,7 +955,7 @@ void UpdateDirLights( edict_t *self )
 			for (j=0; j<MAX_MODEL_DIR_LIGHTS; j++)
 			{
 				if (	(self->s.model_lighting.light_intensities[j] - VectorDistance( self->s.origin, self->s.model_lighting.light_orgs[j] ))
-					<	(level.light_values[i] - VectorDistance( self->s.origin, level.light_orgs[i] )))
+					<	(kpx_light_values[i] - VectorDistance( self->s.origin, kpx_light_orgs[i] )))
 				{
 					break;	// replace this light
 				}
@@ -953,15 +973,15 @@ void UpdateDirLights( edict_t *self )
 
 		self->s.model_lighting.light_indexes[j] = i;
 
-		self->s.model_lighting.light_intensities[j] = level.light_values[i];
-		VectorCopy( level.light_colors[i], self->s.model_lighting.light_colors[j] );
-		VectorCopy( level.light_orgs[i], self->s.model_lighting.light_orgs[j] );
+		self->s.model_lighting.light_intensities[j] = kpx_light_values[i];
+		VectorCopy( kpx_light_colors[i], self->s.model_lighting.light_colors[j] );
+		VectorCopy( kpx_light_orgs[i], self->s.model_lighting.light_orgs[j] );
 		VectorNormalize( vec );
 		VectorCopy( vec, self->s.model_lighting.light_vecs[j] );
-		self->s.model_lighting.light_styles[j] = level.light_styles[i];
+		self->s.model_lighting.light_styles[j] = kpx_light_styles[i];
 
 		if (showlights->value)
-			NAV_DrawLine( self->s.origin, level.light_orgs[i] );
+			NAV_DrawLine( self->s.origin, kpx_light_orgs[i] );
 
 		if (ent_lights < MAX_MODEL_DIR_LIGHTS)
 			ent_lights++;
@@ -981,12 +1001,12 @@ static void junior_use (edict_t *self, edict_t *other, edict_t *activator)
 {
 	if (self->spawnflags & START_OFF)
 	{
-		gi.configstring (CS_LIGHTS+self->style, "m");
+		gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 		self->spawnflags &= ~START_OFF;
 	}
 	else
 	{
-		gi.configstring (CS_LIGHTS+self->style, "a");
+		gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		self->spawnflags |= START_OFF;
 	}
 }
@@ -997,9 +1017,9 @@ void SP_junior (edict_t *self )
 	{
 		self->use = junior_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 	
 	self->spawnflags |= DYNAMIC;
@@ -1054,12 +1074,12 @@ static void light_use (edict_t *self, edict_t *other, edict_t *activator)
 {
 	if (self->spawnflags & START_OFF)
 	{
-		gi.configstring (CS_LIGHTS+self->style, "m");
+		gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 		self->spawnflags &= ~START_OFF;
 	}
 	else
 	{
-		gi.configstring (CS_LIGHTS+self->style, "a");
+		gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		self->spawnflags |= START_OFF;
 	}
 }
@@ -1070,9 +1090,9 @@ void SP_light (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	// RAFAEL
@@ -1099,7 +1119,7 @@ void SP_Flare (edict_t *self)
 //	char			lf_str[256], temp_str[256], zero_str[256];//, numstr[2];
 //	int				i,j;
 
-	if (num_flares == MAX_LIGHTFLARES-1)
+	if (kpx_num_flares >= KPX_MAX_LIGHTFLARES()-1)
 	{
 		gi.dprintf("Too many light flares, num_flares == MAX_LIGHTFLARES\n");
 		return;
@@ -1158,9 +1178,10 @@ void SP_Flare (edict_t *self)
 			lf.pos[0], lf.pos[1], lf.pos[2],
 			lf.size );
 
-		gi.configstring (CS_LIGHTFLARES + num_flares, str );
+		gi.configstring (KPX_CS_LIGHTFLARES() + kpx_num_flares, str );
 
-		num_flares++;
+		kpx_num_flares++;
+		num_flares = (char)(kpx_num_flares < 127 ? kpx_num_flares : 127);
 
 //gi.dprintf( "game flares: %i\n", num_flares );
 	}
@@ -1205,9 +1226,9 @@ void SP_light_sconce (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	if (self->spawnflags & FLARE)
@@ -1290,9 +1311,9 @@ void SP_light_bulb (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	if (self->spawnflags & FLARE)
@@ -1357,9 +1378,9 @@ void SP_light_deco_sconce (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	if (self->spawnflags & FLARE)
@@ -1423,9 +1444,9 @@ void SP_light_chandelier (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	if (self->spawnflags & FLARE)
@@ -1489,9 +1510,9 @@ void SP_light_pendant (edict_t *self)
 	{
 		self->use = light_use;
 		if (self->spawnflags & START_OFF)
-			gi.configstring (CS_LIGHTS+self->style, "a");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "a");
 		else
-			gi.configstring (CS_LIGHTS+self->style, "m");
+			gi.configstring (KPX_CS_LIGHTS()+self->style, "m");
 	}
 
 	if (self->spawnflags & FLARE)
@@ -1972,9 +1993,12 @@ void func_explosive_explode (edict_t *self, edict_t *inflictor, edict_t *attacke
   VectorClear(self->s.origin);
 //END CDEATH
   // snap, store ent info in struct so we can respawn it later
-  level.num_ent_respawn++;
-  level.ent_to_respawn[level.num_ent_respawn].ent = self;
-  level.ent_to_respawn[level.num_ent_respawn].ent_type = FUNCEXP;
+  if (level.num_ent_respawn + 1 < MAX_EDICTS)
+  {
+    level.num_ent_respawn++;
+    level.ent_to_respawn[level.num_ent_respawn].ent = self;
+    level.ent_to_respawn[level.num_ent_respawn].ent_type = FUNCEXP;
+  }
 }
 
 void func_explosive_use(edict_t *self, edict_t *other, edict_t *activator)

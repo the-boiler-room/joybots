@@ -1112,6 +1112,7 @@ void SpawnEntities (char *mapname, char *entities, char *spawnpoint)
 
 	memset (&level, 0, sizeof(level));
 	memset (g_edicts, 0, game.maxentities * sizeof (g_edicts[0]));
+	KPX_DoorResetAll ();
 	KPX_CrashBal_OnMapStart ();
 
 	strncpy (level.mapname, mapname, sizeof(level.mapname)-1);
@@ -1880,6 +1881,7 @@ void SP_worldspawn (edict_t *ent)
 	memset( g_cast_groups, 0, MAX_CAST_GROUPS * sizeof(cast_group_t) );
 
 	num_flares = 0;
+	kpx_num_flares = 0;
 	level.num_light_sources = 0;
 
 	level.episode = ent->count;
@@ -2091,75 +2093,75 @@ void SP_worldspawn (edict_t *ent)
 
 	// DAN 28-OCT-98
 	// 0 normal
-	gi.configstring(CS_LIGHTS+0, "m");
+	gi.configstring(KPX_CS_LIGHTS()+0, "m");
 	
 	// 1 FIRE FLICKER (first variety)
-	gi.configstring(CS_LIGHTS+1, "mmnmmommommnonmmonqnmmo");
+	gi.configstring(KPX_CS_LIGHTS()+1, "mmnmmommommnonmmonqnmmo");
 	
 	// 2 SLOW STRONG PULSE
-	gi.configstring(CS_LIGHTS+2, "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba");
+	gi.configstring(KPX_CS_LIGHTS()+2, "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba");
 	
 	// 3 CANDLE (first variety)
-	gi.configstring(CS_LIGHTS+3, "mmmmmaaaaammmmmaaaaaabcdefgabcdefg");
+	gi.configstring(KPX_CS_LIGHTS()+3, "mmmmmaaaaammmmmaaaaaabcdefgabcdefg");
 	
 	// 4 FAST STROBE
-	gi.configstring(CS_LIGHTS+4, "mamamamamama");
+	gi.configstring(KPX_CS_LIGHTS()+4, "mamamamamama");
 	
 	// 5 GENTLE PULSE 1
-	gi.configstring(CS_LIGHTS+5,"jklmnopqrstuvwxyzyxwvutsrqponmlkj");
+	gi.configstring(KPX_CS_LIGHTS()+5,"jklmnopqrstuvwxyzyxwvutsrqponmlkj");
 	
 	// 6 FIRE FLICKER (second variety)
-	gi.configstring(CS_LIGHTS+6, "nmonqnmomnmomomno");
+	gi.configstring(KPX_CS_LIGHTS()+6, "nmonqnmomnmomomno");
 	
 	// 7 CANDLE (second variety)
-	gi.configstring(CS_LIGHTS+7, "mmmaaaabcdefgmmmmaaaammmaamm");
+	gi.configstring(KPX_CS_LIGHTS()+7, "mmmaaaabcdefgmmmmaaaammmaamm");
 	
 	// 8 CANDLE (third variety)
-	gi.configstring(CS_LIGHTS+8, "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa");
+	gi.configstring(KPX_CS_LIGHTS()+8, "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa");
 	
 	// 9 SLOW STRONG STROBE
-	gi.configstring(CS_LIGHTS+9, "aaaaaaaazzzzzzzz");
+	gi.configstring(KPX_CS_LIGHTS()+9, "aaaaaaaazzzzzzzz");
 	
 	// 10 FLUORESCENT FLICKER (first variety)
-	gi.configstring(CS_LIGHTS+10, "mmamammmmammamamaaamammma");
+	gi.configstring(KPX_CS_LIGHTS()+10, "mmamammmmammamamaaamammma");
 
 	// 11 SLOW PULSE FADES TO BLACK
-	gi.configstring(CS_LIGHTS+11, "abcdefghijklmnopqrrqponmlkjihgfedcba");
+	gi.configstring(KPX_CS_LIGHTS()+11, "abcdefghijklmnopqrrqponmlkjihgfedcba");
 	
 	// new kingpin light styles (these are still temp)
 	// 12 FIRE FLICKER (third variety)
-	gi.configstring(CS_LIGHTS+12, "mmnommomhkmmomnonmmonqnmmo");
+	gi.configstring(KPX_CS_LIGHTS()+12, "mmnommomhkmmomnonmmonqnmmo");
 	
 	// 13 FLUORESCENT FLICKER (second variety)
-	gi.configstring(CS_LIGHTS+13, "kmamaamakmmmaakmamakmakmmmma");
+	gi.configstring(KPX_CS_LIGHTS()+13, "kmamaamakmmmaakmamakmakmmmma");
 
 	// 14 FLUORESCENT FLICKER (third variety)
-	gi.configstring(CS_LIGHTS+14, "kmmmakakmmaaamammamkmamakmmmma");
+	gi.configstring(KPX_CS_LIGHTS()+14, "kmmmakakmmaaamammamkmamakmmmma");
 
 	// 15 REALISTIC FADE (first variety)
-	gi.configstring(CS_LIGHTS+15, "mmnnoonnmmmmmmmmmnmmmmnonmmmmmmm");
+	gi.configstring(KPX_CS_LIGHTS()+15, "mmnnoonnmmmmmmmmmnmmmmnonmmmmmmm");
 
 	// 16 REALISTIC FADE (second variety)
-	gi.configstring(CS_LIGHTS+16, "mmmmnonmmmmnmmmmmnonmmmmmnmmmmmmm");
+	gi.configstring(KPX_CS_LIGHTS()+16, "mmmmnonmmmmnmmmmmnonmmmmmnmmmmmmm");
 	 	
 	// 17 SLOW STRONG STROBE (out of phase with 9)
-	gi.configstring(CS_LIGHTS+17, "zzzzzzzzaaaaaaaa");
+	gi.configstring(KPX_CS_LIGHTS()+17, "zzzzzzzzaaaaaaaa");
 
 	// 18 THREE CYCLE STROBE (cycle 1)
-	gi.configstring(CS_LIGHTS+18, "zzzzzzzzaaaaaaaaaaaaaaaa");
+	gi.configstring(KPX_CS_LIGHTS()+18, "zzzzzzzzaaaaaaaaaaaaaaaa");
 
 	// 19 THREE CYCLE STROBE (cycle 2)
-	gi.configstring(CS_LIGHTS+19, "aaaaaaaazzzzzzzzaaaaaaaa");
+	gi.configstring(KPX_CS_LIGHTS()+19, "aaaaaaaazzzzzzzzaaaaaaaa");
 
 	// 20 THREE CYCLE STROBE (cycle 3)
-	gi.configstring(CS_LIGHTS+20, "aaaaaaaaaaaaaaaazzzzzzzz");
+	gi.configstring(KPX_CS_LIGHTS()+20, "aaaaaaaaaaaaaaaazzzzzzzz");
 	// END 28-OCT-98
 
 	// styles 32-62 are assigned by the light program for switchable lights
 	// styles 32-62 are assigned by the light program for switchable lights
 
 	// 63 testing
-	gi.configstring(CS_LIGHTS+63, "a");
+	gi.configstring(KPX_CS_LIGHTS()+63, "a");
 
 	// MH: not needed
 /*	// snap, for radar images

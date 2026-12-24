@@ -470,6 +470,16 @@ qboolean JB_CrashResolveSiteTarget(const edict_t *bot_ent, const jb_cr_site_t *s
 /* =========================================================================
  * Level Init & Landmark Discovery (trigger_bomb, trigger_vip, trigger_unlock)
  * ========================================================================= */
+void JB_CrashClearEdictPointers(void)
+{
+    memset(jb_cr_radio, 0, sizeof(jb_cr_radio));
+    memset(jb_cr_radio_ring, 0, sizeof(jb_cr_radio_ring));
+    jb_cr_radio_ring_head = 0;
+    jb_cr_vip_attacker = NULL;
+    jb_cr_vip_hurt_time = 0.0f;
+    jb_cr_vip_last_seen_time = 0.0f;
+}
+
 void JB_CrashLevelInit(void)
 {
     int i;
@@ -3456,6 +3466,7 @@ void JB_CrashGetStats(int *plants, int *defuses, int *vip_escapes, int *radio_se
 
 #else /* MonkeyMod build — zero-overhead no-op stubs */
 
+void JB_CrashClearEdictPointers(void) {}
 void JB_CrashLevelInit(void) {}
 void JB_CrashOnRoundStart(void) {}
 void JB_CrashOnRoundEnd(int roundover_type) { (void)roundover_type; }

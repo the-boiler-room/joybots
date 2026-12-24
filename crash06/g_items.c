@@ -1261,7 +1261,7 @@ void Touch_Item (edict_t *ent, edict_t *other, cplane_t *plane, csurface_t *surf
 
 		// show icon and name on status bar
 		other->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(ent->item->icon);
-		other->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+ITEM_INDEX(ent->item);
+		other->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+ITEM_INDEX(ent->item);
 		// JOSEPH 25-JAN-99
 		other->client->pickup_msg_time = level.time + 5.5;
 		// END JOSEPH
@@ -4528,7 +4528,7 @@ void SetItemNames (void)
 	for (i=0 ; i<game.num_items ; i++)
 	{
 		it = &itemlist[i];
-		gi.configstring (CS_ITEMS+i, it->pickup_name);
+		gi.configstring (KPX_CS_ITEMS()+i, it->pickup_name);
 	}
 
 	jacket_armor_index = ITEM_INDEX(FindItem("Jacket Armor"));

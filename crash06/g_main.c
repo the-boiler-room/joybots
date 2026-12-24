@@ -18,6 +18,7 @@ kpx_game_limits_t kpx_limits;
 void			(*kpx_PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]) = NULL;
 qboolean		(*kpx_BeginFireScope) (edict_t *attacker, qboolean useping) = NULL;
 void			(*kpx_EndFireScope) (void) = NULL;
+int				kpx_num_flares = 0;
 
 int	sm_meat_index;
 int	snd_fry;
@@ -211,11 +212,24 @@ void ShutdownGame (void)
 //	sl_GameEnd( &gi, level );	// Standard Logging
 
 // BEGIN:	Xatrix/Ridah/Navigator/21-mar-1998
-	NAV_PurgeActiveNodes (level.node_data);	
+	NAV_PurgeActiveNodes (level.node_data);
+	level.node_data = NULL;
 // END:		Xatrix/Ridah/Navigator/21-mar-1998
+
+	MDX_Bbox_Clear ();
+	KPX_DoorResetAll ();
+	G_PhysResetLevel ();
+	P_ViewResetLevel ();
+	G_AIResetLevel ();
 
 	gi.FreeTags (TAG_LEVEL);
 	gi.FreeTags (TAG_GAME);
+
+	g_edicts = NULL;
+	game.clients = NULL;
+	globals.edicts = NULL;
+	globals.max_edicts = 0;
+	globals.num_edicts = 0;
 
 	gi.ClearObjectBoundsCached();	// make sure we wipe the cached list
 }
@@ -315,46 +329,113 @@ static void jb_safe_unicast (edict_t *ent, qboolean reliable)
 		jb_orig_unicast (ent, reliable);
 }
 
+static void KPX_ClearCrossLevelEdictPointers (void)
+{
+	extern edict_t *pm_passent;
+	extern edict_t *key_ent;
+	int i;
+
+	JB_ClearCrossLevelEdictPointers ();
+	MDX_Bbox_Clear ();
+	KPX_DoorResetAll ();
+	G_PhysResetLevel ();
+	P_ViewResetLevel ();
+	G_AIResetLevel ();
+	pm_passent = NULL;
+	key_ent = NULL;
+
+	if (level.node_data)
+	{
+		NAV_PurgeActiveNodes (level.node_data);
+		level.node_data = NULL;
+	}
+
+	level.sight_client = NULL;
+	level.sight_entity = NULL;
+	level.sound_entity = NULL;
+	level.sound2_entity = NULL;
+	level.current_entity = NULL;
+	memset (level.characters, 0, sizeof(level.characters));
+	level.num_characters = 0;
+	memset (level.ent_to_respawn, 0, sizeof(level.ent_to_respawn));
+	level.num_ent_respawn = 0;
+	memset (level.ent_to_free, 0, sizeof(level.ent_to_free));
+	level.num_ent_free = 0;
+
+	if (game.clients)
+	{
+		for (i = 0; i < game.maxclients; i++)
+		{
+			game.clients[i].chase_target = NULL;
+			game.clients[i].update_chase = false;
+			game.clients[i].kpx_kick_hit_count = 0;
+			memset (game.clients[i].kpx_kick_hits, 0, sizeof(game.clients[i].kpx_kick_hits));
+			game.clients[i].saved.time = 0;
+			memset (game.clients[i].history, 0, sizeof(game.clients[i].history));
+		}
+	}
+}
+
 static void KPX_SetLevelMode (qboolean kpx_level_active, const kpx_game_limits_t *limits)
 {
 	int		target_edicts;
+	int		min_edicts;
 	int		i;
 
 	if (limits)
 		kpx_limits = *limits;
 	else if (!kpx_level_active)
 		KPX_InitStockLimits ();
+
 	kpx_active = kpx_level_active ? true : false;
 
-	target_edicts = kpx_active ? kpx_limits.max_edicts : MAX_EDICTS;
-	if (target_edicts < MAX_EDICTS)
-		target_edicts = MAX_EDICTS;
+	min_edicts = game.maxclients + BODY_QUEUE_SIZE + 1;
+	if (min_edicts < 2)
+		min_edicts = 2;
+
+	if (limits && limits->max_edicts > 0)
+		target_edicts = limits->max_edicts;
+	else
+		target_edicts = kpx_active ? kpx_limits.max_edicts : MAX_EDICTS;
+
+	if (target_edicts < min_edicts)
+		target_edicts = min_edicts;
 	if (target_edicts > KPX_DEFAULT_MAX_EDICTS)
 		target_edicts = KPX_DEFAULT_MAX_EDICTS;
-	if (game.maxclients > 0 && target_edicts < game.maxclients + 1)
-		target_edicts = game.maxclients + 1;
 
-	if (g_edicts && target_edicts != game.maxentities)
+	if (!g_edicts)
+		return;
+
+	SaveClientData ();
+	KPX_ClearCrossLevelEdictPointers ();
+
+	if (target_edicts != game.maxentities)
 	{
-		JB_NavLevelShutdown ();
+		edict_t *new_edicts = (edict_t *)gi.TagMalloc (target_edicts * (int)sizeof(edict_t), TAG_GAME);
+		if (!new_edicts)
+			gi.error ("KPX_SetLevelMode: failed to allocate %i edicts", target_edicts);
+		memset (new_edicts, 0, (size_t)target_edicts * sizeof(edict_t));
 		gi.TagFree (g_edicts);
-		g_edicts = gi.TagMalloc (target_edicts * sizeof(g_edicts[0]), TAG_GAME);
+		g_edicts = new_edicts;
 		game.maxentities = target_edicts;
-		globals.edicts = g_edicts;
-		globals.max_edicts = game.maxentities;
-		globals.num_edicts = game.maxclients + 1;
-		if (game.clients)
-		{
-			for (i = 0; i < game.maxclients; i++)
-			{
-				g_edicts[i + 1].s.number = i + 1;
-				g_edicts[i + 1].client = game.clients + i;
-			}
-		}
 	}
-	else if (g_edicts)
+	else
 	{
-		globals.max_edicts = game.maxentities;
+		memset (g_edicts, 0, (size_t)game.maxentities * sizeof(edict_t));
+	}
+
+	globals.edicts = g_edicts;
+	globals.edict_size = (int)sizeof(edict_t);
+	globals.max_edicts = game.maxentities;
+	globals.num_edicts = game.maxclients + 1;
+
+	if (game.clients)
+	{
+		for (i = 0; i < game.maxclients; i++)
+		{
+			g_edicts[i + 1].s.number = i + 1;
+			g_edicts[i + 1].client = &game.clients[i];
+		}
 	}
 }
 
@@ -411,8 +492,11 @@ game_export_t *GetGameAPI (game_import_t *import)
 
 	globals.GetNumJuniors = GetNumJuniors;
 
-	// MH: check if the server is kpded2
-	kpded2 = !strncmp(gi.cvar("version", "", 0)->string, "kpded", 5);
+	// MH: check if the server is kpded2 / kpxded2
+	{
+		const char *verstr = gi.cvar("version", "", 0)->string;
+		kpded2 = !strncmp(verstr, "kpded", 5) || !strncmp(verstr, "kpxded", 6);
+	}
 
 	return &globals;
 }

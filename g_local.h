@@ -1169,6 +1169,7 @@ qboolean SV_FilterPacket (char *from);
 //
 void ClientEndServerFrame (edict_t *ent);
 void SV_AddBlend (float r, float g, float b, float a, float *v_blend);
+void P_ViewResetLevel (void);
 
 //
 // p_hud.c
@@ -1207,6 +1208,7 @@ void M_ChangeYawOld (edict_t *ent);
 // m_bbox.c
 //
 // RAFAEL
+void MDX_Bbox_Clear (void);
 void MDX_Bbox_Init (void);
 trace_t MDX_HitCheck (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir, vec3_t point, vec3_t normal, int damage, int knockback, int dflags, int mod, vec3_t end);
 void MDX_Cleanup (void);
@@ -1215,6 +1217,9 @@ void MDX_Cleanup (void);
 // g_phys.c
 //
 void G_RunEntity (edict_t *ent);
+void G_PhysResetLevel (void);
+void G_AIResetLevel (void);
+void Veh_ResetAll (void);
 
 // 
 //	g_pawn.c
@@ -1940,6 +1945,7 @@ struct edict_s
 #define ACTIVATE_STEALTH_OPEN 16
 
 void KPX_DoorNoteClientThink (edict_t *ent);
+void KPX_DoorResetAll (void);
 void KPX_DoorClearOpener (edict_t *ent);
 qboolean KPX_DoorGrabMidSwing (edict_t *door, edict_t *opener);
 

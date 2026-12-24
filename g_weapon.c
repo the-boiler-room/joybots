@@ -1511,7 +1511,12 @@ void fire_rail (edict_t *self, vec3_t start, vec3_t aimdir, int damage, int kick
 	VectorMA (start, 8192, aimdir, end);
 	while (1)
 	{
+		qboolean fire_scope = false;
+		if (self && self->client && kpx_BeginFireScope && kpx_EndFireScope)
+			fire_scope = kpx_BeginFireScope (self, false);
 		tr = AlphaTrace(start, NULL, NULL, end, self, MASK_SHOT);
+		if (fire_scope)
+			kpx_EndFireScope ();
 		VectorCopy (tr.endpos, lasthit);
 		VectorCopy (tr.plane.normal, lastplane);
 		if (!tr.ent->takedamage)
@@ -2763,6 +2768,7 @@ static qboolean fire_concussion (edict_t *self, vec3_t start, vec3_t aimdir, flo
 //	vec3_t		tempvec;
 	int			conweap = 0;
 	qboolean	is_mdx = false;
+	qboolean	fire_scope = false;
 
 	if (self->client)
 		self->client->attacked = true;
@@ -2852,6 +2858,9 @@ static qboolean fire_concussion (edict_t *self, vec3_t start, vec3_t aimdir, flo
 			return true;
 		}
 	}
+
+	if (self && self->client && kpx_BeginFireScope && kpx_EndFireScope)
+		fire_scope = kpx_BeginFireScope (self, false);
 
 	tr = gi.trace (self->s.origin, NULL, NULL, start, self, MASK_SHOT );
 	if (!(tr.fraction < 1.0))
@@ -3093,9 +3102,11 @@ static qboolean fire_concussion (edict_t *self, vec3_t start, vec3_t aimdir, flo
 								// we missed
 								VectorCopy (mdx_tr.endpos, tr.endpos);
 								VectorCopy (mdx_tr.plane.normal, tr.plane.normal);
+								if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 								goto bolt;
 							}
 						}
+						if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 						if (is_mdx)
 						{
 							T_DamageMDX (tr.ent, self, self, aimdir, tr.endpos, tr.plane.normal, damage, kick, DAMAGE_BULLET, mod, mdx_tr.ent->count, mdx_tr.ent->dmg); 
@@ -3165,6 +3176,7 @@ static qboolean fire_concussion (edict_t *self, vec3_t start, vec3_t aimdir, flo
 				}
 				else
 				{
+					if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 					T_Damage (tr.ent, self, self, aimdir, tr.endpos, tr.plane.normal, damage, kick, DAMAGE_BULLET, mod);
 
 					if ((tr.ent->svflags & SVF_MONSTER || tr.ent->client))
@@ -3180,6 +3192,7 @@ static qboolean fire_concussion (edict_t *self, vec3_t start, vec3_t aimdir, flo
 			else
 			{
 bolt:
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 				// JOSEPH
 				if ((strncmp (tr.surface->name, "sky", 3) != 0) /*|| NoBulletHole*/)
 				{
@@ -3241,6 +3254,8 @@ bolt:
 		gi.multicast (pos, MULTICAST_PVS);
 	}
 */
+
+	if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 
 	if (is_mdx)
 		return true;

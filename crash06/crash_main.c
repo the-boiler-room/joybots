@@ -136,6 +136,8 @@ void respawn_breakables ()
 
 // adds entity to end of array
 void add_ent_to_array(edict_t *thing){
+	if (level.num_ent_free + 1 >= MAX_EDICTS)
+		return;
 	level.ent_to_free[++level.num_ent_free].ent = thing;
 	thing->freenum = level.num_ent_free;	
 }

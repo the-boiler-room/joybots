@@ -2241,9 +2241,12 @@ void ammocrate_bust_die (edict_t *self, edict_t *inflictor, edict_t *attacker, i
 
 
 		 // snap, store ent info in struct so we can respawn it later
-		level.num_ent_respawn++;
-		level.ent_to_respawn[level.num_ent_respawn].ent = self;
-		level.ent_to_respawn[level.num_ent_respawn].ent_type = AMMOBOX;
+		if (level.num_ent_respawn + 1 < MAX_EDICTS)
+		{
+			level.num_ent_respawn++;
+			level.ent_to_respawn[level.num_ent_respawn].ent = self;
+			level.ent_to_respawn[level.num_ent_respawn].ent_type = AMMOBOX;
+		}
 }	
 
 // changed
@@ -3016,9 +3019,12 @@ void chair_explode (edict_t *self)
 	self->nextthink = 0;
 
 	// snap, store ent info in struct so we can respawn it later
-	level.num_ent_respawn++;
-	level.ent_to_respawn[level.num_ent_respawn].ent = self;
-	level.ent_to_respawn[level.num_ent_respawn].ent_type = CHAIR;
+	if (level.num_ent_respawn + 1 < MAX_EDICTS)
+	{
+		level.num_ent_respawn++;
+		level.ent_to_respawn[level.num_ent_respawn].ent = self;
+		level.ent_to_respawn[level.num_ent_respawn].ent_type = CHAIR;
+	}
 
 }
 

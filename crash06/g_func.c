@@ -2386,6 +2386,11 @@ void KPX_DoorNoteClientThink (edict_t *ent)
 	}
 }
 
+void KPX_DoorResetAll (void)
+{
+	memset (kpx_door_mods, 0, sizeof(kpx_door_mods));
+}
+
 void KPX_DoorClearOpener (edict_t *ent)
 {
 	int i;

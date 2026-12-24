@@ -38,7 +38,9 @@
 #define GMF_CLIENTTEAM		0x100	// server is able to read team field from gclient_s struct to include in Gamespy status request replies
 #define GMF_CLIENTNOENTS	0x200	// server is able to read noents field from gclient_s struct to send no entities to client
 #define GMF_WANT_COUNTRY	0x400	// inform game DLL of client's country in ClientConnect userinfo
-#define GMF_KPX_ANTILAG_SCOPE 0x1000	// game wraps hitscan traces + MDX_HitCheck with BeginFireScope/EndFireScope
+#ifndef GMF_KPX_ANTILAG_SCOPE
+#define GMF_KPX_ANTILAG_SCOPE	0x1000	// game wraps hitscan traces + MDX_HitCheck with BeginFireScope/EndFireScope
+#endif
 
 // snap - newstuff from various crash*.c files
 #include "crashmod.h"
@@ -1449,6 +1451,7 @@ void M_ChangeYawOld (edict_t *ent);
 // m_bbox.c
 //
 // RAFAEL
+void MDX_Bbox_Clear (void);
 void MDX_Bbox_Init (void);
 trace_t MDX_HitCheck (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir, vec3_t point, vec3_t normal, int damage, int knockback, int dflags, int mod, vec3_t end);
 void MDX_Cleanup (void);
@@ -1457,6 +1460,9 @@ void MDX_Cleanup (void);
 // g_phys.c
 //
 void G_RunEntity (edict_t *ent);
+void G_PhysResetLevel (void);
+void P_ViewResetLevel (void);
+void G_AIResetLevel (void);
 
 //
 // g_main.c
@@ -2240,6 +2246,7 @@ qboolean KPX_DoorHasRotTarget (edict_t *door);
 qboolean KPX_DoorCanPlayerActivate (edict_t *door);
 qboolean KPX_DoorIsOrProxiesClosedBidirRot (edict_t *door);
 void KPX_DoorNoteClientThink (edict_t *ent);
+void KPX_DoorResetAll (void);
 void KPX_DoorClearOpener (edict_t *ent);
 qboolean KPX_DoorKickOpen (edict_t *door, edict_t *kicker, const vec3_t hit_pos, const vec3_t kick_dir, float speed_mult);
 void KPX_CrashKickThink (edict_t *ent);
@@ -2275,6 +2282,28 @@ extern int	num_followers;
 #define	MAX_OBJECT_BOUNDS	2048
 extern	int				num_object_bounds;
 extern	object_bounds_t	*g_objbnds[KPX_DEFAULT_MAX_OBJECT_BOUNDS];
+
+static __inline void KPX_SetClientPmoveOrigin (gclient_t *cl, const vec3_t org)
+{
+	int i;
+	for (i = 0; i < 3; i++)
+	{
+		int c = KPX_FloatToCoord32 (org[i]);
+		cl->kpx_pmove.origin[i] = c;
+		cl->ps.pmove.origin[i] = KPX_ClampShort (c);
+	}
+}
+
+static __inline void KPX_SetClientPmoveVelocity (gclient_t *cl, const vec3_t vel)
+{
+	int i;
+	for (i = 0; i < 3; i++)
+	{
+		int c = KPX_FloatToCoord32 (vel[i]);
+		cl->kpx_pmove.velocity[i] = c;
+		cl->ps.pmove.velocity[i] = KPX_ClampShort (c);
+	}
+}
 
 
 // Papa 10.11.99 my globals phear them

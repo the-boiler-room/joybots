@@ -305,7 +305,7 @@ qboolean EP_Poisonville_EventSpeech (edict_t *self, edict_t *other, int saywhat)
 					other->client->pers.inventory[ index ] = 1;
 					// show icon and name on status bar
 					other->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-					other->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+					other->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 					other->client->pickup_msg_time = level.time + 5.5;
 					
 				}

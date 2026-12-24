@@ -1343,7 +1343,7 @@ void target_lightramp_think (edict_t *self)
 
 	style[0] = 'a' + self->movedir[0] + (level.time - self->timestamp) / FRAMETIME * self->movedir[2];
 	style[1] = 0;
-	gi.configstring (CS_LIGHTS+self->enemy->style, style);
+	gi.configstring (KPX_CS_LIGHTS()+self->enemy->style, style);
 
 	if ((level.time - self->timestamp) < self->speed)
 	{

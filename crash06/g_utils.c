@@ -500,7 +500,8 @@ G_TouchTriggers
 void	G_TouchTriggers (edict_t *ent)
 {
 	int			i, num;
-	edict_t		*touch[MAX_EDICTS], *hit;
+	edict_t		*touch_stack[MAX_EDICTS], **touch, *hit;
+	int			max_ed = game.maxentities > 0 ? game.maxentities : MAX_EDICTS;
 
 	// dead things don't activate triggers!
 	if ((ent->client || (ent->svflags & SVF_MONSTER)) && (ent->health <= 0))
@@ -512,7 +513,21 @@ void	G_TouchTriggers (edict_t *ent)
 		return;
 	// END JOSEPH
 
-	num = gi.BoxEdicts (ent->absmin, ent->absmax, touch , MAX_EDICTS, AREA_TRIGGERS);
+	if (max_ed <= MAX_EDICTS)
+	{
+		touch = touch_stack;
+	}
+	else
+	{
+		touch = (edict_t **)malloc (max_ed * sizeof(edict_t *));
+		if (!touch)
+		{
+			touch = touch_stack;
+			max_ed = MAX_EDICTS;
+		}
+	}
+
+	num = gi.BoxEdicts (ent->absmin, ent->absmax, touch , max_ed, AREA_TRIGGERS);
 
 	// be careful, it is possible to have an entity in this
 	// list removed before we get to it (killtriggered)
@@ -525,6 +540,9 @@ void	G_TouchTriggers (edict_t *ent)
 			continue;
 		hit->touch (hit, ent, NULL, NULL);
 	}
+
+	if (touch != touch_stack)
+		free (touch);
 }
 
 /*
@@ -538,10 +556,25 @@ to force all entities it covers to immediately touch it
 void	G_TouchSolids (edict_t *ent)
 {
 	int			i, num;
-	edict_t		*touch[MAX_EDICTS], *hit;
+	edict_t		*touch_stack[MAX_EDICTS], **touch, *hit;
+	int			max_ed = game.maxentities > 0 ? game.maxentities : MAX_EDICTS;
+
+	if (max_ed <= MAX_EDICTS)
+	{
+		touch = touch_stack;
+	}
+	else
+	{
+		touch = (edict_t **)malloc (max_ed * sizeof(edict_t *));
+		if (!touch)
+		{
+			touch = touch_stack;
+			max_ed = MAX_EDICTS;
+		}
+	}
 
 	num = gi.BoxEdicts (ent->absmin, ent->absmax, touch
-		, MAX_EDICTS, AREA_SOLID);
+		, max_ed, AREA_SOLID);
 
 	// be careful, it is possible to have an entity in this
 	// list removed before we get to it (killtriggered)
@@ -555,6 +588,9 @@ void	G_TouchSolids (edict_t *ent)
 		if (!ent->inuse)
 			break;
 	}
+
+	if (touch != touch_stack)
+		free (touch);
 }
 
 

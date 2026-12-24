@@ -936,9 +936,12 @@ void Touch_unlock (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *s
 		{
 			self->target_ent->key = 0;	
 			// snap, store ent info in struct so we can respawn it later
-	        level.num_ent_respawn++;
-			level.ent_to_respawn[level.num_ent_respawn].ent = self->target_ent;
-			level.ent_to_respawn[level.num_ent_respawn].ent_type = UNLOCK;
+			if (level.num_ent_respawn + 1 < MAX_EDICTS)
+			{
+				level.num_ent_respawn++;
+				level.ent_to_respawn[level.num_ent_respawn].ent = self->target_ent;
+				level.ent_to_respawn[level.num_ent_respawn].ent_type = UNLOCK;
+			}
 //			self->target_ent->targetname = NULL;
 			// JOSEPH 24-JAN-99
 			{

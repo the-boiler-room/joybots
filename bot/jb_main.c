@@ -451,11 +451,35 @@ void JB_InitGame(void)
     jb_inited = true;
 }
 
+void JB_ClearCrossLevelEdictPointers(void)
+{
+    int i;
+
+    JB_NavLevelShutdown();
+    JB_CrashClearEdictPointers();
+
+    for (i = 0; i < MAX_CLIENTS; i++)
+    {
+        if (jb_is_bot_client_slot(i))
+        {
+            jb_purge_bot_slot_memory(i);
+        }
+        else
+        {
+            memset(&jb_bots[i], 0, sizeof(jb_bots[i]));
+            jb_bots[i].water_exit_idx = -1;
+            jb_bots[i].water_escape_exit_idx = -1;
+            memset(&jb_trails[i], 0, sizeof(jb_trails[i]));
+            jb_trails[i].last_node = -1;
+            jb_trails[i].prev_hop_takeoff_node = -1;
+            memset(&jb_player_track[i], 0, sizeof(jb_player_track[i]));
+        }
+    }
+}
+
 void JB_ShutdownGame(void)
 {
-    JB_NavLevelShutdown();
-    memset(jb_bots, 0, sizeof(jb_bots));
-    memset(jb_player_track, 0, sizeof(jb_player_track));
+    JB_ClearCrossLevelEdictPointers();
     jb_inited = false;
 }
 

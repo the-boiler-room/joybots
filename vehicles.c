@@ -4,6 +4,11 @@
 #include "g_local.h"
 #include "veh_defs.h"
 
+void Veh_ResetAll (void)
+{
+	memset (global_vehicles, 0, sizeof(global_vehicles));
+}
+
 
 /*
 Veh_ProcessFrame

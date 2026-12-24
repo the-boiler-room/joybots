@@ -1161,6 +1161,7 @@ extern void Cmd_Activate_f(edict_t *ent);
 #define JB_CR_FOOTSTEP_EARSHOT  520.0f  /* Kingpin running footstep hearing radius (u) */
 
 void        JB_CrashLevelInit(void);
+void        JB_CrashClearEdictPointers(void);
 void        JB_CrashOnRoundStart(void);
 void        JB_CrashOnRoundEnd(int roundover_type);
 void        JB_CrashOnBombPlanted(edict_t *planter, edict_t *bomb_ent);
@@ -1200,6 +1201,7 @@ void        JB_InitGame(void);
 void        JB_ShutdownGame(void);
 void        JB_LevelInit(const char *mapname);
 void        JB_LevelExit(void);
+void        JB_ClearCrossLevelEdictPointers(void);
 void        JB_RunFrame(void);
 qboolean    JB_ServerCommand(void);
 qboolean    JB_ClientCommand(edict_t *ent, const char *cmd);

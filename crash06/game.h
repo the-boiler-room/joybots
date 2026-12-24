@@ -20,6 +20,10 @@ SOLID_BBOX,			// touch on edge
 SOLID_BSP			// bsp clip, touch on edge
 } solid_t;
 
+#ifndef GMF_KPX_ANTILAG_SCOPE
+#define GMF_KPX_ANTILAG_SCOPE	0x1000	// game calls BeginFireScope / EndFireScope around hitscan trace + MDX_HitCheck
+#endif
+
 //===============================================================
 
 // link_t is only used for entity area links now

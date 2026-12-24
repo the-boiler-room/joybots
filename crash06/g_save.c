@@ -366,7 +366,7 @@ void InitGame (void)
 	skill = gi.cvar ("skill", "1", CVAR_LATCH);
 
 	// JOSEPH 16-OCT-98
-	if (kpx_active)
+	if (kpx_active && !kpx_BeginFireScope)
 	{
 		char default_maxent[16];
 		Com_sprintf(default_maxent, sizeof(default_maxent), "%i", kpx_limits.max_edicts);
@@ -548,8 +548,11 @@ void InitGame (void)
 	game.maxentities = maxentities->value;
 	if (kpx_active)
 	{
-		if (game.maxentities > kpx_limits.max_edicts)
-			game.maxentities = kpx_limits.max_edicts;
+		int cap = kpx_BeginFireScope ? MAX_EDICTS : kpx_limits.max_edicts;
+		if (cap < MAX_EDICTS)
+			cap = MAX_EDICTS;
+		if (game.maxentities > cap)
+			game.maxentities = cap;
 		if (game.maxentities < MAX_EDICTS)
 			game.maxentities = MAX_EDICTS;
 	}
@@ -645,11 +648,26 @@ void InitGame (void)
 	// MH: enable kpded2 features (0.6d: added GMF_CLIENTPOV for 1st-person chase + GMF_CLIENTTEAM + GMF_KPX_ANTILAG_SCOPE)
 	if (kpded2)
 	{
-		int sv_feat = (int)gi.cvar("sv_features", "", 0)->value;
+		cvar_t *sv_feat_cvar = gi.cvar("sv_features", "", 0);
+		int sv_feat = sv_feat_cvar ? (int)sv_feat_cvar->value : 0;
 		int g_feat = GMF_WANT_ALL_DISCONNECTS | GMF_WANT_COUNTRY | GMF_CLIENTPOV | GMF_CLIENTTEAM;
-		if ((sv_feat & GMF_KPX_ANTILAG_SCOPE) && kpx_BeginFireScope && kpx_EndFireScope)
+
+		if (kpx_BeginFireScope && kpx_EndFireScope && (sv_feat & GMF_KPX_ANTILAG_SCOPE))
+		{
 			g_feat |= GMF_KPX_ANTILAG_SCOPE;
+		}
+		else
+		{
+			kpx_BeginFireScope = NULL;
+			kpx_EndFireScope = NULL;
+		}
+
 		gi.cvar_forceset("g_features", va("%d", g_feat));
+	}
+	else
+	{
+		kpx_BeginFireScope = NULL;
+		kpx_EndFireScope = NULL;
 	}
 
 	JB_InitGame ();

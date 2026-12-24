@@ -209,11 +209,26 @@ void ShutdownGame (void)
 	gi.dprintf ("==== ShutdownGame ====\n");
 
 // BEGIN:	Xatrix/Ridah/Navigator/21-mar-1998
-	NAV_PurgeActiveNodes (level.node_data);	
+	NAV_PurgeActiveNodes (level.node_data);
+	level.node_data = NULL;
 // END:		Xatrix/Ridah/Navigator/21-mar-1998
+
+	MDX_Bbox_Clear ();
+	KPX_DoorResetAll ();
+	KPX_CutsceneLevelReset ();
+	G_PhysResetLevel ();
+	P_ViewResetLevel ();
+	G_AIResetLevel ();
+	Veh_ResetAll ();
 
 	gi.FreeTags (TAG_LEVEL);
 	gi.FreeTags (TAG_GAME);
+
+	g_edicts = NULL;
+	game.clients = NULL;
+	globals.edicts = NULL;
+	globals.max_edicts = 0;
+	globals.num_edicts = 0;
 
 	gi.ClearObjectBoundsCached();	// make sure we wipe the cached list
 }
@@ -257,46 +272,106 @@ static void KPX_InitStockLimits (void)
 	kpx_limits.max_configstrings = MAX_CONFIGSTRINGS;
 }
 
+static void KPX_ClearCrossLevelEdictPointers (void)
+{
+	extern edict_t *pm_passent;
+	int i;
+
+	JB_ClearCrossLevelEdictPointers ();
+	MDX_Bbox_Clear ();
+	KPX_DoorResetAll ();
+	KPX_CutsceneLevelReset ();
+	G_PhysResetLevel ();
+	P_ViewResetLevel ();
+	G_AIResetLevel ();
+	Veh_ResetAll ();
+	pm_passent = NULL;
+
+	if (level.node_data)
+	{
+		NAV_PurgeActiveNodes (level.node_data);
+		level.node_data = NULL;
+	}
+
+	level.current_entity = NULL;
+	level.cut_scene_trigger = NULL;
+	memset (level.characters, 0, sizeof(level.characters));
+	level.num_characters = 0;
+
+	if (game.clients)
+	{
+		for (i = 0; i < game.maxclients; i++)
+		{
+			game.clients[i].flashlight = NULL;
+			game.clients[i].chase_target = NULL;
+			game.clients[i].killer = NULL;
+			game.clients[i].kpx_last_spawn = NULL;
+			game.clients[i].kpx_door_hold_ent = NULL;
+			game.clients[i].kpx_door_hold_start = 0.0f;
+			game.clients[i].kpx_in_cutscene = false;
+		}
+	}
+}
+
 static void KPX_SetLevelMode (qboolean kpx_level_active, const kpx_game_limits_t *limits)
 {
 	int		target_edicts;
+	int		min_edicts;
 	int		i;
 
 	if (limits)
 		kpx_limits = *limits;
 	else if (!kpx_level_active)
 		KPX_InitStockLimits ();
+
 	kpx_active = kpx_level_active ? true : false;
 
-	target_edicts = kpx_active ? kpx_limits.max_edicts : MAX_EDICTS;
-	if (target_edicts < MAX_EDICTS)
-		target_edicts = MAX_EDICTS;
+	min_edicts = game.maxclients + BODY_QUEUE_SIZE + 1;
+	if (min_edicts < 2)
+		min_edicts = 2;
+
+	if (limits && limits->max_edicts > 0)
+		target_edicts = limits->max_edicts;
+	else
+		target_edicts = kpx_active ? kpx_limits.max_edicts : MAX_EDICTS;
+
+	if (target_edicts < min_edicts)
+		target_edicts = min_edicts;
 	if (target_edicts > KPX_DEFAULT_MAX_EDICTS)
 		target_edicts = KPX_DEFAULT_MAX_EDICTS;
-	if (game.maxclients > 0 && target_edicts < game.maxclients + 1)
-		target_edicts = game.maxclients + 1;
 
-	if (g_edicts && target_edicts != game.maxentities)
+	if (!g_edicts)
+		return;
+
+	KPX_ClearCrossLevelEdictPointers ();
+
+	if (target_edicts != game.maxentities)
 	{
-		JB_NavLevelShutdown ();
+		edict_t *new_edicts = (edict_t *)gi.TagMalloc (target_edicts * (int)sizeof(edict_t), TAG_GAME);
+		if (!new_edicts)
+			gi.error ("KPX_SetLevelMode: failed to allocate %i edicts", target_edicts);
+		memset (new_edicts, 0, (size_t)target_edicts * sizeof(edict_t));
 		gi.TagFree (g_edicts);
-		g_edicts = gi.TagMalloc (target_edicts * sizeof(g_edicts[0]), TAG_GAME);
+		g_edicts = new_edicts;
 		game.maxentities = target_edicts;
-		globals.edicts = g_edicts;
-		globals.max_edicts = game.maxentities;
-		globals.num_edicts = game.maxclients + 1;
-		if (game.clients)
-		{
-			for (i = 0; i < game.maxclients; i++)
-			{
-				g_edicts[i + 1].s.number = i + 1;
-				g_edicts[i + 1].client = game.clients + i;
-			}
-		}
 	}
-	else if (g_edicts)
+	else
 	{
-		globals.max_edicts = game.maxentities;
+		memset (g_edicts, 0, (size_t)game.maxentities * sizeof(edict_t));
+	}
+
+	globals.edicts = g_edicts;
+	globals.edict_size = (int)sizeof(edict_t);
+	globals.max_edicts = game.maxentities;
+	globals.num_edicts = game.maxclients + 1;
+
+	if (game.clients)
+	{
+		for (i = 0; i < game.maxclients; i++)
+		{
+			g_edicts[i + 1].s.number = i + 1;
+			g_edicts[i + 1].client = &game.clients[i];
+		}
 	}
 }
 
@@ -412,8 +487,11 @@ game_export_t *GetGameAPI (game_import_t *import)
 
 	globals.GetNumJuniors = GetNumJuniors;
 
-	// check if the host is kpded2
-	kpded2 = !strncmp(gi.cvar("version", "", 0)->string, "kpded", 5);
+	// check if the host is kpded2 / kpxded2
+	{
+		const char *verstr = gi.cvar("version", "", 0)->string;
+		kpded2 = !strncmp(verstr, "kpded", 5) || !strncmp(verstr, "kpxded", 6);
+	}
 
 	{
 		// check if the host is a patched client

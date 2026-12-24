@@ -331,7 +331,7 @@ qboolean ProcessSteeltownBambi (edict_t *self, edict_t *player, cast_memory_t *m
 				player->client->pers.inventory[ index ] = 1;
 					// show icon and name on status bar
 				player->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-				player->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+				player->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 				player->client->pickup_msg_time = level.time + 5.5;
 			}
 			return true;
@@ -351,7 +351,7 @@ qboolean ProcessSteeltownBambi (edict_t *self, edict_t *player, cast_memory_t *m
 				player->client->pers.inventory[ index ] = 1;
 					// show icon and name on status bar
 				player->client->ps.stats[STAT_PICKUP_ICON] = gi.imageindex(item->icon);
-				player->client->ps.stats[STAT_PICKUP_STRING] = CS_ITEMS+index;
+				player->client->ps.stats[STAT_PICKUP_STRING] = KPX_CS_ITEMS()+index;
 				player->client->pickup_msg_time = level.time + 5.5;
 			}
 			return true;

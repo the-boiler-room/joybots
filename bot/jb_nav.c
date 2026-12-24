@@ -8425,6 +8425,13 @@ void JB_NavLevelShutdown(void)
     jb_nav.loaded = false;
     jb_nav.dirty = false;
     jb_nav_free_storage();
+    memset(&jb_nav, 0, sizeof(jb_nav));
+    memset(jb_hurt_boxes, 0, sizeof(jb_hurt_boxes));
+    jb_num_hurt_boxes = 0;
+    memset(jb_haz_trains, 0, sizeof(jb_haz_trains));
+    jb_num_haz_trains = 0;
+    jb_fire_count = 0;
+    jb_fire_frame = -1;
 }
 
 /* =========================================================================
