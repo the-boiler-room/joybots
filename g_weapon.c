@@ -105,9 +105,13 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 	static float lastshotgun = 0;
 	vec3_t		tempvec;
 	int			conweap = 0;
+	qboolean	fire_scope = false;
 
 	if (self->client)
 		self->client->attacked = true;
+
+	if (self && self->client && kpx_BeginFireScope && kpx_EndFireScope)
+		fire_scope = kpx_BeginFireScope (self, false);
 
 	if ((fabs(start[0] - self->s.origin[0]) < self->maxs[0] && fabs(start[1] - self->s.origin[1]) < self->maxs[0]) // skip start trace if it's within self
 		|| (tr = gi.trace(self->s.origin, NULL, NULL, start, self, MASK_SHOT), tr.fraction == 1))
@@ -173,7 +177,11 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			vec3_t newvec;
 
 			VectorSubtract(start, tr.endpos, newvec);
-			if (VectorLength(newvec) > 32) return;
+			if (VectorLength(newvec) > 32)
+			{
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+				return;
+			}
 			conweap = 1; 
 		}
 
@@ -183,7 +191,11 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			vec3_t newvec;
 
 			VectorSubtract(start, tr.endpos, newvec);
-			if (VectorLength(newvec) > 32) return;
+			if (VectorLength(newvec) > 32)
+			{
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+				return;
+			}
 			conweap = 1; 
 		}
 		// END JOSEPH
@@ -456,6 +468,9 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 								VectorCopy (mdx_tr.endpos, tr.endpos);
 								VectorCopy (mdx_tr.plane.normal, tr.plane.normal);
 
+								// restore live poses before relinking ignored entities
+								if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+
 								// set all the ignored entities back
 								for (iterations = 0; iterations < num_ignored; iterations++)
 									gi.linkentity( ignored[iterations] );
@@ -463,6 +478,9 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 								goto bolt;
 							}
 						}
+
+						// restore live poses before relinking ignored entities or calling T_Damage/T_DamageMDX
+						if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 
 						// set all the ignored entities back
 						for (iterations = 0; iterations < num_ignored; iterations++)
@@ -529,6 +547,7 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 				}
 				else
 				{
+					if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 					T_Damage (tr.ent, self, self, aimdir, tr.endpos, tr.plane.normal, damage, kick, DAMAGE_BULLET, mod);
 				}
 
@@ -540,6 +559,7 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			else
 			{
 bolt:
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 				// JOSEPH
 				if ((strncmp (tr.surface->name, "sky", 3) != 0) /*|| NoBulletHole*/)
 				{
@@ -591,6 +611,8 @@ bolt:
 			}
 		}
 	}
+
+	if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 
 	// if went through water, determine where the end and make a bubble trail
 	if (water)

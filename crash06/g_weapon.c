@@ -186,8 +186,12 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 	vec3_t		tempvec;
 	int			conweap = 0;
 	qboolean check_skin_change = false;
+	qboolean	fire_scope = false;
 
 	PlayerNoise(self, start, PNOISE_WEAPON);
+
+	if (self && self->client && (!antilag || !antilag->value) && kpx_BeginFireScope && kpx_EndFireScope)
+		fire_scope = kpx_BeginFireScope (self, false);
 
 	tr = gi.trace (self->s.origin, NULL, NULL, start, self, MASK_SHOT );
 	if (!(tr.fraction < 1.0))
@@ -329,7 +333,11 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			vec3_t newvec;
 
 			VectorSubtract(start, tr.endpos, newvec);
-			if (VectorLength(newvec) > 32) return;
+			if (VectorLength(newvec) > 32)
+			{
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+				return;
+			}
 			conweap = 1; 
 		}
 
@@ -339,7 +347,11 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			vec3_t newvec;
 
 			VectorSubtract(start, tr.endpos, newvec);
-			if (VectorLength(newvec) > 32) return;
+			if (VectorLength(newvec) > 32)
+			{
+				if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+				return;
+			}
 			conweap = 1; 
 		}
 		// END JOSEPH
@@ -720,6 +732,8 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 						}
 					}
 
+					if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
+
 					T_Damage (tr.ent, self, self, aimdir, tr.endpos, tr.plane.normal, damage, kick, dflags, mod);
 
 					if (check_skin_change)
@@ -787,6 +801,8 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 			}
 		}
 	}
+
+	if (fire_scope) { kpx_EndFireScope (); fire_scope = false; }
 
 	// if went through water, determine where the end and make a bubble trail
 	if (water)

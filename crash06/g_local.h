@@ -38,6 +38,7 @@
 #define GMF_CLIENTTEAM		0x100	// server is able to read team field from gclient_s struct to include in Gamespy status request replies
 #define GMF_CLIENTNOENTS	0x200	// server is able to read noents field from gclient_s struct to send no entities to client
 #define GMF_WANT_COUNTRY	0x400	// inform game DLL of client's country in ClientConnect userinfo
+#define GMF_KPX_ANTILAG_SCOPE 0x1000	// game wraps hitscan traces + MDX_HitCheck with BeginFireScope/EndFireScope
 
 // snap - newstuff from various crash*.c files
 #include "crashmod.h"

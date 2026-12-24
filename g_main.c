@@ -14,6 +14,8 @@ spawn_temp_t	st;
 qboolean		kpx_active = false;
 kpx_game_limits_t kpx_limits;
 void			(*kpx_PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]) = NULL;
+qboolean		(*kpx_BeginFireScope) (edict_t *attacker, qboolean useping) = NULL;
+void			(*kpx_EndFireScope) (void) = NULL;
 int				kpx_num_flares = 0;
 
 int	sm_meat_index;
@@ -255,6 +257,49 @@ static void KPX_InitStockLimits (void)
 	kpx_limits.max_configstrings = MAX_CONFIGSTRINGS;
 }
 
+static void KPX_SetLevelMode (qboolean kpx_level_active, const kpx_game_limits_t *limits)
+{
+	int		target_edicts;
+	int		i;
+
+	if (limits)
+		kpx_limits = *limits;
+	else if (!kpx_level_active)
+		KPX_InitStockLimits ();
+	kpx_active = kpx_level_active ? true : false;
+
+	target_edicts = kpx_active ? kpx_limits.max_edicts : MAX_EDICTS;
+	if (target_edicts < MAX_EDICTS)
+		target_edicts = MAX_EDICTS;
+	if (target_edicts > KPX_DEFAULT_MAX_EDICTS)
+		target_edicts = KPX_DEFAULT_MAX_EDICTS;
+	if (game.maxclients > 0 && target_edicts < game.maxclients + 1)
+		target_edicts = game.maxclients + 1;
+
+	if (g_edicts && target_edicts != game.maxentities)
+	{
+		JB_NavLevelShutdown ();
+		gi.TagFree (g_edicts);
+		g_edicts = gi.TagMalloc (target_edicts * sizeof(g_edicts[0]), TAG_GAME);
+		game.maxentities = target_edicts;
+		globals.edicts = g_edicts;
+		globals.max_edicts = game.maxentities;
+		globals.num_edicts = game.maxclients + 1;
+		if (game.clients)
+		{
+			for (i = 0; i < game.maxclients; i++)
+			{
+				g_edicts[i + 1].s.number = i + 1;
+				g_edicts[i + 1].client = game.clients + i;
+			}
+		}
+	}
+	else if (g_edicts)
+	{
+		globals.max_edicts = game.maxentities;
+	}
+}
+
 /*
 =================
 GetGameAPI
@@ -336,6 +381,8 @@ game_export_t *GetGameAPI (game_import_t *import)
 	KPX_InitStockLimits ();
 	kpx_active = false;
 	kpx_PmoveEx = NULL;
+	kpx_BeginFireScope = NULL;
+	kpx_EndFireScope = NULL;
 
 	globals.apiversion = GAME_API_VERSION;
 	globals.Init = InitGame;
@@ -384,7 +431,7 @@ __attribute__((visibility("default")))
 game_export_ex_t *GetGameAPIEx (game_import_ex_t *import_ex)
 {
 	if (!import_ex || import_ex->apiversion != GAME_API_VERSION_KPX ||
-		import_ex->struct_size < (int)sizeof(game_import_ex_t))
+		import_ex->struct_size < (int)offsetof(game_import_ex_t, BeginFireScope))
 		return NULL;
 
 	GetGameAPI (&import_ex->base);
@@ -392,11 +439,18 @@ game_export_ex_t *GetGameAPIEx (game_import_ex_t *import_ex)
 	kpx_limits = import_ex->limits;
 	kpx_active = true;
 	kpx_PmoveEx = import_ex->PmoveEx;
+	if (import_ex->struct_size >= (int)(offsetof(game_import_ex_t, EndFireScope) + sizeof(void *)) &&
+		import_ex->BeginFireScope && import_ex->EndFireScope)
+	{
+		kpx_BeginFireScope = import_ex->BeginFireScope;
+		kpx_EndFireScope = import_ex->EndFireScope;
+	}
 
 	globals_ex.apiversion = GAME_API_VERSION_KPX;
 	globals_ex.struct_size = (int)sizeof(game_export_ex_t);
 	globals_ex.kpx_flags = GMF_KPX_LIMITS | GMF_KPX_COORD32;
 	globals_ex.client_pmove_ex_offset = (int)offsetof(gclient_t, kpx_pmove);
+	globals_ex.SetLevelMode = KPX_SetLevelMode;
 
 	return &globals_ex;
 }

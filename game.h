@@ -27,6 +27,7 @@ SOLID_BSP			// bsp clip, touch on edge
 #define GMF_CLIENTNOENTS	0x200	// server is able to read noents field from gclient_s struct to send no entities to client
 #define GMF_WANT_COUNTRY	0x400	// inform game DLL of client's country in ClientConnect userinfo
 #define GMF_VARIABLE_FPS	0x800	// game supports variable server FPS (sv_fps) and wants framerate gclient_s field
+#define GMF_KPX_ANTILAG_SCOPE 0x1000	// game wraps hitscan traces + MDX_HitCheck with BeginFireScope/EndFireScope
 
 //===============================================================
 

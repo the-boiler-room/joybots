@@ -15,6 +15,9 @@
 #ifndef GMF_KPX_COORD32
 #define GMF_KPX_COORD32				0x00020000u
 #endif
+#ifndef GMF_KPX_ANTILAG_SCOPE
+#define GMF_KPX_ANTILAG_SCOPE		0x1000
+#endif
 
 #define KPX_MAX_LAYOUT				16384
 #define KPX_DEFAULT_MAX_EDICTS		16384
@@ -58,6 +61,8 @@ typedef struct
 	game_import_t		base;
 	kpx_game_limits_t	limits;
 	void				(*PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]);
+	qboolean			(*BeginFireScope) (edict_t *attacker, qboolean useping);
+	void				(*EndFireScope) (void);
 } game_import_ex_t;
 
 typedef struct
@@ -67,11 +72,14 @@ typedef struct
 	game_export_t		base;
 	unsigned int		kpx_flags;
 	int					client_pmove_ex_offset;
+	void				(*SetLevelMode) (qboolean kpx_level_active, const kpx_game_limits_t *limits);
 } game_export_ex_t;
 
 extern qboolean			kpx_active;
 extern kpx_game_limits_t kpx_limits;
 extern void				(*kpx_PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]);
+extern qboolean			(*kpx_BeginFireScope) (edict_t *attacker, qboolean useping);
+extern void				(*kpx_EndFireScope) (void);
 extern int				kpx_num_flares;
 
 game_export_ex_t *GetGameAPIEx (game_import_ex_t *import_ex);

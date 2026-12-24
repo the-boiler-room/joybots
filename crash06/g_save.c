@@ -366,7 +366,16 @@ void InitGame (void)
 	skill = gi.cvar ("skill", "1", CVAR_LATCH);
 
 	// JOSEPH 16-OCT-98
-	maxentities = gi.cvar ("maxentities", /*"1024"*/"2048", CVAR_LATCH);
+	if (kpx_active)
+	{
+		char default_maxent[16];
+		Com_sprintf(default_maxent, sizeof(default_maxent), "%i", kpx_limits.max_edicts);
+		maxentities = gi.cvar ("maxentities", default_maxent, CVAR_LATCH);
+	}
+	else
+	{
+		maxentities = gi.cvar ("maxentities", /*"1024"*/"2048", CVAR_LATCH);
+	}
 
 	// RAFAEL
 //	marines = gi.cvar ("marines", "0", CVAR_ARCHIVE);
@@ -537,6 +546,13 @@ void InitGame (void)
 
 	// initialize all entities for this game
 	game.maxentities = maxentities->value;
+	if (kpx_active)
+	{
+		if (game.maxentities > kpx_limits.max_edicts)
+			game.maxentities = kpx_limits.max_edicts;
+		if (game.maxentities < MAX_EDICTS)
+			game.maxentities = MAX_EDICTS;
+	}
 	g_edicts =  gi.TagMalloc (game.maxentities * sizeof(g_edicts[0]), TAG_GAME);
 	globals.edicts = g_edicts;
 	globals.max_edicts = game.maxentities;
@@ -626,9 +642,15 @@ void InitGame (void)
 		sens_check[i]='a'+(rand()%26);
 	sens_check[i]=0;
 
-	// MH: enable kpded2 features (0.6d: added GMF_CLIENTPOV for 1st-person chase + GMF_CLIENTTEAM)
+	// MH: enable kpded2 features (0.6d: added GMF_CLIENTPOV for 1st-person chase + GMF_CLIENTTEAM + GMF_KPX_ANTILAG_SCOPE)
 	if (kpded2)
-		gi.cvar_forceset("g_features", va("%d", GMF_WANT_ALL_DISCONNECTS | GMF_WANT_COUNTRY | GMF_CLIENTPOV | GMF_CLIENTTEAM));
+	{
+		int sv_feat = (int)gi.cvar("sv_features", "", 0)->value;
+		int g_feat = GMF_WANT_ALL_DISCONNECTS | GMF_WANT_COUNTRY | GMF_CLIENTPOV | GMF_CLIENTTEAM;
+		if ((sv_feat & GMF_KPX_ANTILAG_SCOPE) && kpx_BeginFireScope && kpx_EndFireScope)
+			g_feat |= GMF_KPX_ANTILAG_SCOPE;
+		gi.cvar_forceset("g_features", va("%d", g_feat));
+	}
 
 	JB_InitGame ();
 }
