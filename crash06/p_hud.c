@@ -3815,24 +3815,10 @@ void UpdateRadarHUD (edict_t *ent)
 	}
 	} /* end legacy CS_STATUSBAR radar */
 
-	// MH: show radar key (omitted for KPX vector radar; 150 ticks @ 10Hz = 15s for legacy)
-	if (!use_kpx_radar && level.crash_gametype != DM_MAP && (level.modeset == PRE_MATCH || (!is_spec && ++ent->client->resp.radarhint < 150)))
+	// MH/KPX: always show alive player count under the legacy radar (both alive and dead/chasing)
+	if (!use_kpx_radar)
 	{
-		if (level.crash_gametype == VIP_MAP)
-		{
-			strcpy(entry, "xl 8 yt 190 string \"blue = teammate\" "
-				"yt 200 string \"red = VIP escape point\" ");
-			if (view_team == 1)
-				strcat(entry, "yt 210 string \"flashing red = VIP\" ");
-		}
-		else if (level.crash_gametype == BOMB_MAP)
-		{
-			strcpy(entry, "xl 8 yt 190 string \"blue = teammate\" "
-				"yt 200 string \"red = bomb target\" ");
-			if (view_team == 2)
-				strcat(entry, "yt 210 string \"flashing red = bomb\" ");
-		}
-
+		Com_sprintf(entry, sizeof(entry), "xl 41 yt 190 dmstr 787 \"%i v %i\" ", players[0], players[1]);
 		j = strlen(entry);
 		if (stringlength + j < maxlen)
 		{
@@ -3840,12 +3826,28 @@ void UpdateRadarHUD (edict_t *ent)
 			stringlength += j;
 		}
 	}
-	else if (!use_kpx_radar)
+
+	// MH: show radar key below alive counter (omitted for KPX vector radar; 30 ticks @ 2Hz = 15s for legacy)
+	if (!use_kpx_radar && level.crash_gametype != DM_MAP && (level.modeset == PRE_MATCH || (!is_spec && ++ent->client->resp.radarhint < 30)))
 	{
-		// MH: show number of players (KPX vector radar draws this centered beneath its own bezel)
-		Com_sprintf(entry, sizeof(entry), "xl 41 yt 190 dmstr 787 \"%i v %i\" ", players[0], players[1]);
+		entry[0] = 0;
+		if (level.crash_gametype == VIP_MAP)
+		{
+			strcpy(entry, "xl 8 yt 214 string \"blue = teammate\" "
+				"yt 224 string \"red = VIP escape point\" ");
+			if (view_team == 1)
+				strcat(entry, "yt 234 string \"flashing red = VIP\" ");
+		}
+		else if (level.crash_gametype == BOMB_MAP)
+		{
+			strcpy(entry, "xl 8 yt 214 string \"blue = teammate\" "
+				"yt 224 string \"red = bomb target\" ");
+			if (view_team == 2)
+				strcat(entry, "yt 234 string \"flashing red = bomb\" ");
+		}
+
 		j = strlen(entry);
-		if (stringlength + j < maxlen)
+		if (j > 0 && stringlength + j < maxlen)
 		{
 			strcpy (string + stringlength, entry);
 			stringlength += j;
