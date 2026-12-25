@@ -435,6 +435,7 @@ void InitGame (void)
 
 	// snap - changing this won't affect anything
 	dm_locational_damage = gi.cvar ("dm_locational_damage", "0", CVAR_SERVERINFO);
+	dm_gore = gi.cvar ("dm_gore", "1", CVAR_SERVERINFO);
 
 
 	// snap - hardcode downloads off

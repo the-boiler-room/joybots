@@ -680,6 +680,225 @@ void CheckHealthTarget( edict_t *targ, char *target )
 
 void SpawnGibShotOff (edict_t *self, int mdx_part, int mdx_subobject, vec3_t dir);
 
+static qboolean MP_PartAllowsLimbDismember (edict_t *targ, int part)
+{
+	char	*s;
+	char	modeldir[MAX_QPATH];
+	size_t	n = 0;
+
+	if (!targ || !targ->client)
+		return false;
+	if (part == PART_HEAD)
+		return true;
+	if (part != PART_BODY && part != PART_LEGS)
+		return false;
+	if (targ->crashType == CRASH_VIP)
+		return false;
+
+	s = Info_ValueForKey (targ->client->pers.userinfo, "skin");
+	if (s)
+	{
+		while (s[n] && s[n] != '/' && s[n] != ' ' && n + 1 < sizeof(modeldir))
+		{
+			modeldir[n] = s[n];
+			n++;
+		}
+	}
+	modeldir[n] = '\0';
+	if (!modeldir[0])
+		strcpy (modeldir, "male_thug");
+
+	if (!Q_stricmp (modeldir, "male_thug") || !Q_stricmp (modeldir, "male_runt"))
+		return true;
+	/* Widely distributed dewobble/Kingpin-Central female_chick/body.mdx (478 KB) puts the
+	 * torso in subobject 5 instead of 0, so hiding arm bits 4..6 wipes the torso on clients
+	 * using that pack. female_chick/legs.mdx keeps pelvis in subobject 0 across both packs. */
+	if (!Q_stricmp (modeldir, "female_chick"))
+		return (part == PART_LEGS);
+
+	/* Custom player models (including male_vip) rarely define Kingpin's 7 standard
+	 * dismemberment vertex groups. Keep headshots/decapitation safe. */
+	return false;
+}
+
+static void MP_RaisePartSkin (edict_t *targ, int part, int sub_start, int sub_end, int level)
+{
+	int s;
+	if (part < 0 || part >= 3)
+		return;
+	for (s = sub_start; s <= sub_end && s < MAX_MODELPART_OBJECTS; s++)
+	{
+		if (targ->s.model_parts[part].skinnum[s] < (byte)level)
+			targ->s.model_parts[part].skinnum[s] = (byte)level;
+	}
+}
+
+static void MP_ApplyCosmeticGore (edict_t *targ, int take, vec3_t point, vec3_t dir, int mod, int mdx_part, int mdx_subobject)
+{
+	int			base_mod = mod & ~(MOD_FRIENDLY_FIRE | MOD_SNIPER_HS | MOD_BACKSTAB);
+	int			part = mdx_part;
+	int			sub = mdx_subobject;
+	int			explosive;
+	int			hp, level;
+	int			dismember_part = -1;
+	int			dismember_mask = 0;
+	byte		old_inv;
+	(void)dir;
+
+	if (!deathmatch->value || !dm_gore || !dm_gore->value || !targ || !targ->client ||
+		targ->s.modelindex != 255 || take <= 0)
+		return;
+
+	if (base_mod == MOD_RESTART || base_mod == MOD_SUICIDE || base_mod == MOD_EXIT ||
+		base_mod == MOD_WATER || base_mod == MOD_SLIME || base_mod == MOD_LAVA ||
+		base_mod == MOD_FALLING || base_mod == MOD_TELEFRAG)
+		return;
+
+	explosive = (base_mod == MOD_ROCKET || base_mod == MOD_R_SPLASH ||
+		base_mod == MOD_GRENADE || base_mod == MOD_G_SPLASH ||
+		base_mod == MOD_HANDGRENADE || base_mod == MOD_HG_SPLASH ||
+		base_mod == MOD_EXPLOSIVE || base_mod == MOD_BARREL ||
+		base_mod == MOD_BOMB || base_mod == MOD_HELD_GRENADE);
+
+	if (mod & MOD_SNIPER_HS)
+	{
+		part = PART_HEAD;
+		sub = 0;
+	}
+	else if (part < 0 || part > PART_BODY)
+	{
+		float height = targ->maxs[2] - targ->mins[2];
+		float frac = (height > 1.0f) ? ((point[2] - (targ->s.origin[2] + targ->mins[2])) / height) : 0.6f;
+		vec3_t right, delta;
+		float side;
+
+		if (frac >= 0.72f)
+			part = PART_HEAD;
+		else if (frac < 0.44f)
+			part = PART_LEGS;
+		else
+			part = PART_BODY;
+
+		AngleVectors (targ->s.angles, NULL, right, NULL);
+		VectorSubtract (point, targ->s.origin, delta);
+		side = DotProduct (delta, right);
+		if (side > 4.0f)
+			sub = 4;
+		else if (side < -4.0f)
+			sub = 1;
+		else
+			sub = 0;
+	}
+
+	if (sub < 0 || sub >= MAX_MODELPART_OBJECTS)
+		sub = 0;
+
+	hp = (int)targ->s.model_parts[part].hitpoints[sub] + take;
+	if (hp > 255)
+		hp = 255;
+	targ->s.model_parts[part].hitpoints[sub] = (byte)hp;
+
+	level = (targ->health <= 35 || hp >= 45) ? 2 : 1;
+
+	if (part == PART_HEAD)
+	{
+		MP_RaisePartSkin (targ, PART_HEAD, 0, MAX_MODELPART_OBJECTS - 1, level);
+	}
+	else
+	{
+		if (sub >= 1 && sub <= 3)
+			MP_RaisePartSkin (targ, part, 1, 3, level);
+		else if (sub >= 4 && sub <= 6)
+			MP_RaisePartSkin (targ, part, 4, 6, level);
+		else
+			MP_RaisePartSkin (targ, part, 0, 0, level);
+	}
+
+	if (explosive)
+	{
+		MP_RaisePartSkin (targ, PART_HEAD, 0, MAX_MODELPART_OBJECTS - 1, 1);
+		MP_RaisePartSkin (targ, PART_LEGS, 0, MAX_MODELPART_OBJECTS - 1, 1);
+		MP_RaisePartSkin (targ, PART_BODY, 0, MAX_MODELPART_OBJECTS - 1, 1);
+	}
+
+	if (targ->health <= 0 && base_mod != MOD_BLACKJACK && base_mod != MOD_CROWBAR && base_mod != MOD_FLAMETHROWER &&
+		(take >= 25 || targ->health <= -15 || explosive))
+	{
+		if (part == PART_HEAD)
+		{
+			dismember_part = PART_HEAD;
+			dismember_mask = (1 << 0) | (1 << 1);
+		}
+		else if (sub >= 1 && sub <= 3)
+		{
+			dismember_part = part;
+			dismember_mask = (1 << 1) | (1 << 2) | (1 << 3);
+		}
+		else if (sub >= 4 && sub <= 6)
+		{
+			dismember_part = part;
+			dismember_mask = (1 << 4) | (1 << 5) | (1 << 6);
+		}
+		else if (explosive)
+		{
+			int choices_part[5];
+			int choices_mask[5];
+			int nchoices = 0;
+
+			choices_part[nchoices] = PART_HEAD;
+			choices_mask[nchoices++] = (1 << 0) | (1 << 1);
+			if (MP_PartAllowsLimbDismember (targ, PART_BODY))
+			{
+				choices_part[nchoices] = PART_BODY;
+				choices_mask[nchoices++] = (1 << 1) | (1 << 2) | (1 << 3);
+				choices_part[nchoices] = PART_BODY;
+				choices_mask[nchoices++] = (1 << 4) | (1 << 5) | (1 << 6);
+			}
+			if (MP_PartAllowsLimbDismember (targ, PART_LEGS))
+			{
+				choices_part[nchoices] = PART_LEGS;
+				choices_mask[nchoices++] = (1 << 1) | (1 << 2) | (1 << 3);
+				choices_part[nchoices] = PART_LEGS;
+				choices_mask[nchoices++] = (1 << 4) | (1 << 5) | (1 << 6);
+			}
+			if (nchoices > 0)
+			{
+				int pick = rand () % nchoices;
+				dismember_part = choices_part[pick];
+				dismember_mask = choices_mask[pick];
+			}
+		}
+
+		if (dismember_part >= 0 && !MP_PartAllowsLimbDismember (targ, dismember_part))
+			dismember_part = -1;
+
+		if (dismember_part >= 0)
+		{
+			old_inv = targ->s.model_parts[dismember_part].invisible_objects;
+			targ->s.model_parts[dismember_part].invisible_objects |= (byte)dismember_mask;
+			if (dismember_part == PART_HEAD)
+			{
+				if (targ->s.model_parts[PART_CIGAR].modelindex)
+					targ->s.model_parts[PART_CIGAR].invisible_objects = (1 << 0) | (1 << 1);
+				if (targ->s.model_parts[PART_HAT].modelindex)
+					targ->s.model_parts[PART_HAT].invisible_objects = (1 << 0) | (1 << 1);
+			}
+			if (targ->s.model_parts[dismember_part].invisible_objects != old_inv)
+			{
+				gi.WriteByte (svc_temp_entity);
+				gi.WriteByte (TE_GIBS);
+				gi.WritePosition (point);
+				gi.WriteDir (vec3_origin);
+				gi.WriteByte (6);
+				gi.WriteByte (0);
+				gi.WriteByte (8);
+				gi.WriteByte (120);
+				gi.multicast (targ->s.origin, MULTICAST_PVS);
+			}
+		}
+	}
+}
+
 void T_Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir, vec3_t point, vec3_t normal, int damage, int knockback, int dflags, int mod)
 {
 	gclient_t	*client;
@@ -1062,6 +1281,7 @@ void T_Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t dir,
 
 		targ->health = targ->health - take;
 
+		MP_ApplyCosmeticGore (targ, take, point, dir, mod, kpx_sniper_hs ? PART_HEAD : -1, 0);
 
 		// Ridah, trigger health threshold events
 		if (targ->health_target && (targ->health < targ->health_threshold))
@@ -1473,47 +1693,6 @@ void SpawnGib (edict_t *self, int mdx_part, int mdx_subobject, vec3_t dir)
 								tr.ent, tr.endpos, tr.plane.normal);
 		}
 	}
-}
-
-static qboolean MP_PartAllowsLimbDismember (edict_t *targ, int part)
-{
-	char	*s;
-	char	modeldir[MAX_QPATH];
-	size_t	n = 0;
-
-	if (!targ || !targ->client)
-		return false;
-	if (part == PART_HEAD)
-		return true;
-	if (part != PART_BODY && part != PART_LEGS)
-		return false;
-	if (targ->crashType == CRASH_VIP)
-		return false;
-
-	s = Info_ValueForKey (targ->client->pers.userinfo, "skin");
-	if (s)
-	{
-		while (s[n] && s[n] != '/' && s[n] != ' ' && n + 1 < sizeof(modeldir))
-		{
-			modeldir[n] = s[n];
-			n++;
-		}
-	}
-	modeldir[n] = '\0';
-	if (!modeldir[0])
-		strcpy (modeldir, "male_thug");
-
-	if (!Q_stricmp (modeldir, "male_thug") || !Q_stricmp (modeldir, "male_runt"))
-		return true;
-	/* Widely distributed dewobble/Kingpin-Central female_chick/body.mdx (478 KB) puts the
-	 * torso in subobject 5 instead of 0, so hiding arm bits 4..6 wipes the torso on clients
-	 * using that pack. female_chick/legs.mdx keeps pelvis in subobject 0 across both packs. */
-	if (!Q_stricmp (modeldir, "female_chick"))
-		return (part == PART_LEGS);
-
-	/* Custom player models rarely define Kingpin's 7 standard dismemberment vertex groups
-	 * (and some put torso/body geometry in subobjects 1..3). Keep headshots/decapitation safe. */
-	return false;
 }
 
 // Rafael: this routine will need special handling if the jibed part is a helmet
@@ -2026,6 +2205,8 @@ void T_DamageMDX (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t d
 		}
 
 		targ->health = targ->health - take;
+
+		MP_ApplyCosmeticGore (targ, take, point, dir, mod, mdx_part, mdx_subobject);
 
 		// Ridah, trigger health threshold events
 		if (targ->health_target && (targ->health < targ->health_threshold))

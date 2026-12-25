@@ -88,6 +88,7 @@ cvar_t	*ai_debug_memory;
 cvar_t	*g_vehicle_test;
 
 cvar_t	*dm_locational_damage;
+cvar_t	*dm_gore;
 
 cvar_t	*showlights;
 
