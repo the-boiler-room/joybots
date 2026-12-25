@@ -4350,8 +4350,14 @@ car_resume:
 	client->kpx_last_forwardmove = ucmd->forwardmove;
 	if (client->buttons & BUTTON_ACTIVATE)
 	{
-		client->kpx_seen_btn_activate = true;
+		client->pers.kpx_seen_btn_activate = true;
 		client->kpx_activate_held = false;
+	}
+	if (client->kpx_activate_held)
+	{
+		if (client->pers.kpx_client || client->pers.kpx_seen_btn_activate
+			|| (!(ucmd->buttons & BUTTON_ANY) && level.framenum > client->kpx_activate_cmd_frame + 1))
+			client->kpx_activate_held = false;
 	}
 	KPX_DoorNoteClientThink (ent);
 	KPX_CrashKickThink (ent);

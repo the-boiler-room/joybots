@@ -1412,6 +1412,7 @@ void PutClientInServer (edict_t *ent)
 	{
 		qboolean	saved_pnas = client->kpx_pnas;
 		qboolean	saved_kpx_client = client->kpx_client;
+		qboolean	saved_seen_btn_act = client->kpx_seen_btn_activate;
 		edict_t		*saved_last_spawn = client->kpx_last_spawn;
 		vec3_t		saved_death_origin;
 		qboolean	saved_has_death = client->kpx_has_death_origin;
@@ -1427,6 +1428,7 @@ void PutClientInServer (edict_t *ent)
 		client->resp = resp;
 		client->kpx_pnas = saved_pnas;
 		client->kpx_client = saved_kpx_client;
+		client->kpx_seen_btn_activate = saved_seen_btn_act;
 		client->kpx_last_spawn = saved_last_spawn;
 		VectorCopy (saved_death_origin, client->kpx_last_death_origin);
 		client->kpx_has_death_origin = saved_has_death;
@@ -3424,6 +3426,12 @@ car_resume:
 	{
 		client->kpx_seen_btn_activate = true;
 		client->kpx_activate_held = false;
+	}
+	if (client->kpx_activate_held)
+	{
+		if (client->kpx_client || client->kpx_seen_btn_activate
+			|| (!(ucmd->buttons & BUTTON_ANY) && level.framenum > client->kpx_activate_cmd_frame + 1))
+			client->kpx_activate_held = false;
 	}
 	KPX_DoorNoteClientThink (ent);
 	KPX_UpdateDoorHold (ent);

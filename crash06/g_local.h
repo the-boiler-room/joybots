@@ -1625,6 +1625,7 @@ typedef struct
 	qboolean	kpx_client;	// KPX: client supports \x7Fp sideband commands (sndofs, ckick, etc.)
 	qboolean	kpx_ctrm;	// KPX: Crash team/model 1st-person arms active (userinfo ctrm=1)
 	qboolean	kpx_cgmn;	// KPX: Crash HD G-Man VIP 1st-person arms active (userinfo cgmn=1, default OFF)
+	qboolean	kpx_seen_btn_activate;	// KPX: client sends BUTTON_ACTIVATE in usercmd_t (preserved across respawns)
 	int			screenwidth;
 
 } client_persistant_t;
@@ -1812,8 +1813,9 @@ struct gclient_s
 	gitem_t		*kpx_easy_bomb_return;
 	int			kpx_bomb_prog;
 	int			kpx_bomb_last_bar;
-	qboolean	kpx_seen_btn_activate;
 	int			kpx_last_forwardmove;
+	int			kpx_last_reload_frame;
+	int			kpx_activate_cmd_frame;
 	float		kpx_kick_next_time;
 	qboolean	kpx_kick_active;
 	qboolean	kpx_kick_airborne;

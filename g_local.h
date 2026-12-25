@@ -1579,6 +1579,8 @@ struct gclient_s
 	qboolean			kpx_activate_held;
 	int					kpx_last_forwardmove;
 	int					kpx_damage_freeze;
+	int					kpx_last_reload_frame;
+	int					kpx_activate_cmd_frame;
 };
 
 

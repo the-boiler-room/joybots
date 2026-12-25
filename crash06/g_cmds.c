@@ -4884,13 +4884,32 @@ void ClientCommand (edict_t *ent)
 	// JOSEPH 29-DEC-98
 	else if (Q_stricmp (cmd, "+activate") == 0)
 	{
-		if (ent->playing_ingame && !ent->deadflag && ent->health > 0 && !ent->client->kpx_seen_btn_activate)
-			ent->client->kpx_activate_held = true;
+		if (ent->client)
+		{
+			ent->client->kpx_activate_cmd_frame = level.framenum;
+			if (ent->client->pers.kpx_client || ent->client->pers.kpx_seen_btn_activate
+				|| ent->client->kpx_last_reload_frame == level.framenum)
+			{
+				// KPX clients drive hold state via BUTTON_ACTIVATE in usercmd_t;
+				// combined "reload; +activate" binds never emit -activate on release.
+				ent->client->kpx_activate_held = false;
+			}
+			else if (ent->client->kpx_activate_held)
+			{
+				// Second +activate with no intervening -activate means this bind/alias doesn't emit -activate.
+				ent->client->kpx_activate_held = false;
+			}
+			else if (ent->playing_ingame && !ent->deadflag && ent->health > 0)
+			{
+				ent->client->kpx_activate_held = true;
+			}
+		}
 		Cmd_Activate_f (ent);
 	}
 	else if (Q_stricmp (cmd, "-activate") == 0)
 	{
-		ent->client->kpx_activate_held = false;
+		if (ent->client)
+			ent->client->kpx_activate_held = false;
 		return;
 	}
 	else if (Q_stricmp (cmd, "holster") == 0)
@@ -4904,7 +4923,15 @@ void ClientCommand (edict_t *ent)
 		Cmd_Flashlight_f (ent);
 	// RAFAEL 01-11-99
 	else if (Q_stricmp (cmd, "reload") == 0)
+	{
+		if (ent->client)
+		{
+			ent->client->kpx_last_reload_frame = level.framenum;
+			if (ent->client->kpx_activate_cmd_frame == level.framenum)
+				ent->client->kpx_activate_held = false;
+		}
 		Cmd_Reload_f (ent);
+	}
 	// END 01-11-99	
 	else if (Q_stricmp (cmd, "weaplast") == 0)
 		Cmd_WeapLast_f (ent);
