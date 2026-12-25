@@ -2631,9 +2631,9 @@ static qboolean Crash_SkinMatchesTeam (const char *skinstr, int team, char **val
 	if (strlen (slash) < 12 || slash[4] != ' ' || slash[8] != ' ')
 		return false;
 	if (team == 1)
-		return (strncmp (slash + 5, "056", 3) == 0 && strncmp (slash + 9, "057", 3) == 0) ? true : false;
+		return (strncmp (slash + 5, "cs1", 3) == 0 && strncmp (slash + 9, "cs1", 3) == 0) ? true : false;
 	if (team == 2)
-		return (strncmp (slash + 5, "031", 3) == 0 && strncmp (slash + 9, "031", 3) == 0) ? true : false;
+		return (strncmp (slash + 5, "cm1", 3) == 0 && strncmp (slash + 9, "cm1", 3) == 0) ? true : false;
 	return false;
 }
 
@@ -2807,16 +2807,16 @@ void ClientUserinfoChanged (edict_t *ent, char *userinfo)
 			// ordering here is {"LEGS", "BODY"}
 			{
 				{	// male_thug
-					{{"057","056"}, {"057","056"}},		// Team 1
-					{{"031","031"}, {"031","031"}}		// Team 2
+					{{"cs1","cs1"}, {"cs1","cs1"}},		// Team 1
+					{{"cm1","cm1"}, {"cm1","cm1"}}		// Team 2
 				},
 				{	// female_chick
-					{{"057","056"}, {"057","056"}},		// Team 1
-					{{"031","031"}, {"031","031"}}		// Team 2
+					{{"cs1","cs1"}, {"cs1","cs1"}},		// Team 1
+					{{"cm1","cm1"}, {"cm1","cm1"}}		// Team 2
 				},
 				{	// male_runt (legs shared with thug)
-					{{"057","056"}, {"057","056"}},		// Team 1
-					{{"031","031"}, {"031","031"}}		// Team 2
+					{{"cs1","cs1"}, {"cs1","cs1"}},		// Team 1
+					{{"cm1","cm1"}, {"cm1","cm1"}}		// Team 2
 				}
 			};
 		int pteam = ent->client->pers.team;

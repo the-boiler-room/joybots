@@ -1249,11 +1249,11 @@ const char *JB_GetPersonaSkin(const jb_persona_t *p, int team)
             }
         }
     }
-    /* Match Crash Squad (056 057) vs Crenshaw Mafia (031 031) team skinsets from p_client.c! */
+    /* Match Crash Squad (cs1 cs1) vs Crenshaw Mafia (cm1 cm1) team skinsets from p_client.c! */
     if (team == 1)
-        Com_sprintf(out, 64, "%s/%s 056 057", model, head);
+        Com_sprintf(out, 64, "%s/%s cs1 cs1", model, head);
     else if (team == 2)
-        Com_sprintf(out, 64, "%s/%s 031 031", model, head);
+        Com_sprintf(out, 64, "%s/%s cm1 cm1", model, head);
     else
         Com_sprintf(out, 64, "%s/%s 019 017", model, head);
     return out;
