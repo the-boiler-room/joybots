@@ -678,11 +678,11 @@ void hurt_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *sur
 	if (self->spawnflags & 16)
 		self->timestamp = level.time + 1;
 	else
-		self->timestamp = level.time + FRAMETIME;
+		self->timestamp = level.time + 0.1;
 
 	if (!(self->spawnflags & 4))
 	{
-		if ((level.framenum % 10) == 0)
+		if ((level.framenum % framerate) == 0)
 			gi.sound (other, CHAN_AUTO, self->noise_index, 1, ATTN_NORM, 0);
 	}
 
@@ -764,11 +764,11 @@ void hurt_touch_fire (edict_t *self, edict_t *other, cplane_t *plane, csurface_t
 	if (self->spawnflags & 16)
 		self->timestamp = level.time + 1;
 	else
-		self->timestamp = level.time + FRAMETIME;
+		self->timestamp = level.time + 0.1;
 
 	if (!(self->spawnflags & 4))
 	{
-		if ((level.framenum % 10) == 0)
+		if ((level.framenum % framerate) == 0)
 			gi.sound (other, CHAN_AUTO, self->noise_index, 1, ATTN_NORM, 0);
 	}
 
@@ -1086,11 +1086,11 @@ void hurt_touch_electric (edict_t *self, edict_t *other, cplane_t *plane, csurfa
 	if (self->spawnflags & 16)
 		self->timestamp = level.time + 1;
 	else
-		self->timestamp = level.time + FRAMETIME;
+		self->timestamp = level.time + 0.1;
 
 	if (!(self->spawnflags & 4))
 	{
-		if ((level.framenum % 10) == 0)
+		if ((level.framenum % framerate) == 0)
 			gi.sound (other, CHAN_AUTO, self->noise_index, 1, ATTN_NORM, 0);
 	}
 

@@ -169,7 +169,7 @@ void Cmd_Join_f (edict_t *self, char *teamcmd)
 	self->client->pers.idle = 0; // MH: reset idle timer
 
 	// snap - server overflow protection
-	if (self->switch_teams_frame && level.framenum < (self->switch_teams_frame + 20))
+	if (self->switch_teams_frame && level.framenum < (self->switch_teams_frame + 2 * framerate))
 	{
 		gi.cprintf(self,PRINT_HIGH,"Overflow protection: Unable to change team yet\n");
 		return;
@@ -259,7 +259,7 @@ void Cmd_Join_f (edict_t *self, char *teamcmd)
 
 					gi.bprintf( PRINT_HIGH, "%s joined %s\n", self->client->pers.netname, team_names[i] );
 
-					if(level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 100 > level.framenum) ){ // MH: reduced late join window to 10s
+					if(level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 10 * framerate > level.framenum) ){ // MH: reduced late join window to 10s
 
 						self->playing_ingame = TRUE;
 						ClientBeginDeathmatch( self );

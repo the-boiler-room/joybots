@@ -13,6 +13,9 @@ game_import_t	gi;
 game_export_ex_t globals_ex;
 spawn_temp_t	st;
 
+int				framerate = 10;
+float			frametime = 0.1f;
+
 qboolean		kpx_active = false;
 kpx_game_limits_t kpx_limits;
 void			(*kpx_PmoveEx) (pmove_t *pmove, int origin32[3], int velocity32[3]) = NULL;
@@ -917,7 +920,9 @@ void G_RunFrame (void)
 				ent->onfiretime = 0;
 			}
 
-			// On fire
+			// On fire (paced at 10 Hz so burn duration & DPS match stock at any sv_fps)
+			if (IsKeyFrame())
+			{
 			if (ent->onfiretime < 0)
 			{
 				ent->onfiretime++;
@@ -1050,6 +1055,7 @@ void G_RunFrame (void)
 					}
 
 				}
+			}
 			}
 		}
 
@@ -1213,7 +1219,7 @@ void G_RunFrame (void)
 	{
 		if (s_level_change_frame <= 0 || level.framenum < s_level_change_frame)
 			s_level_change_frame = level.framenum;
-		else if (level.framenum >= s_level_change_frame + 30)
+		else if (level.framenum >= s_level_change_frame + 3 * framerate)
 		{
 			const char *fallback = KPX_PickValidFallbackMap (s_level_change_last, s_level_change_attempts);
 			char command[256];
@@ -1264,7 +1270,7 @@ void G_RunFrame (void)
 	//the map's timelimit has been hit
 	// MH: check map timer has started (map_startframe) and don't end mid-round
 	if (level.modeset != MATCH && level.modeset < ENDGAME && level.map_startframe && !level.intermissiontime
-		&& level.framenum - level.map_startframe >= (int)map_timelimit->value * 600)
+		&& level.framenum - level.map_startframe >= (int)map_timelimit->value * 60 * framerate)
 	{
 		gi.bprintf (PRINT_HIGH, "Map Timelimit hit!\n");
 
@@ -1294,7 +1300,7 @@ void G_RunFrame (void)
 		gi.cvar_set("idle_client", "60");
 
 	// MH: new uptime using clock instead of framenum
-	if (!(level.framenum % 10))
+	if (!(level.framenum % framerate))
 	{
 		char buf[32];
 		int secs = (int)time(NULL) - starttime;

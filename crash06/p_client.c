@@ -1743,11 +1743,15 @@ void PutClientInServer (edict_t *ent)
 
 	ent->name_index = -1;
 
-	// clear everything but the persistant data
-	KPX_CrashKickAirlockClear (ent);
-	saved = client->pers;
-	memset (client, 0, sizeof(*client));
-	client->pers = saved;
+	// clear everything but the persistant data (and server-negotiated framerate)
+	{
+		int saved_framerate = client->framerate;
+		KPX_CrashKickAirlockClear (ent);
+		saved = client->pers;
+		memset (client, 0, sizeof(*client));
+		client->pers = saved;
+		client->framerate = saved_framerate > 0 ? saved_framerate : framerate;
+	}
 	if (client->pers.health <= 0)
 		InitClientPersistant(client, ent);
 	client->resp = resp;
@@ -2819,7 +2823,7 @@ void ClientUserinfoChanged (edict_t *ent, char *userinfo)
 		qboolean use_cached = (!JB_IsBot(ent)
 			&& ent->skins[0]
 			&& ent->move_frame > 0
-			&& level.framenum < (ent->move_frame + 10)
+			&& level.framenum < (ent->move_frame + framerate)
 			&& ent->crashType != CRASH_VIP
 			&& (pteam == 1 || pteam == 2)
 			&& Crash_SkinMatchesTeam (ent->skins, pteam, valid_models));
@@ -3275,6 +3279,7 @@ snap, disabled this
 	if (!teamplay->value) ent->client->pers.spectator = PLAYING;
 
 	ent->client->pers.lastpacket = curtime; // MH: set last packet time
+	ent->client->framerate = framerate;
 
 	return true;
 }
@@ -3620,7 +3625,7 @@ void ClientThink (edict_t *ent, usercmd_t *ucmd)
 	if (ent->client->chase_target)
 	{
 		// 0.6d: cycle chase modes (LOCKED -> FREE -> EYECAM)
-		if (ucmd->upmove && 10 < (level.framenum - ent->client->chase_check))
+		if (ucmd->upmove && framerate < (level.framenum - ent->client->chase_check))
 		{
 			ent->client->chase_check = level.framenum;
 			ent->client->chasemode++;
@@ -4068,7 +4073,7 @@ chasing:
 		ent->land_framenum--;  // so they wont be equal
 	}
 	if(ent->strafejump_count == 2){
-		if(ent->firstjump_frame >= level.framenum - 50){   // they are bunnyhopping
+		if(ent->firstjump_frame >= level.framenum - 5 * framerate){   // they are bunnyhopping
 			xyspeed = (sqrt(ent->velocity[0]*ent->velocity[0] + ent->velocity[1]*ent->velocity[1]));
 			if ( xyspeed >300.0){
 				ent->velocity[0]*=300.0/xyspeed;
@@ -4356,7 +4361,7 @@ car_resume:
 	if (client->kpx_activate_held)
 	{
 		if (client->pers.kpx_client || client->pers.kpx_seen_btn_activate
-			|| (!(ucmd->buttons & BUTTON_ANY) && level.framenum > client->kpx_activate_cmd_frame + 1))
+			|| (!(ucmd->buttons & BUTTON_ANY) && level.framenum > client->kpx_activate_cmd_frame + (framerate / 10)))
 			client->kpx_activate_held = false;
 	}
 	KPX_DoorNoteClientThink (ent);
@@ -4372,9 +4377,9 @@ car_resume:
 		qboolean act_crouch = ((client->kpx_activate_held || ((client->latched_buttons|client->buttons) & BUTTON_ACTIVATE))
 			&& (client->ps.pmove.pm_flags & PMF_DUCKED));
 		qboolean can_plant = (act_crouch && ent->crashType == CRASH_BOMBHOLDER
-			&& ent->at_target_frame > (level.framenum - 5) && !level.bomb_activated);
+			&& ent->at_target_frame > (level.framenum - framerate / 2) && !level.bomb_activated);
 		qboolean can_defuse = (act_crouch && client->pers.team == 1
-			&& ent->deactivate_frame > (level.framenum - 5) && level.bomb_activated && !level.defused);
+			&& ent->deactivate_frame > (level.framenum - framerate / 2) && level.bomb_activated && !level.defused);
 
 		if (can_plant || can_defuse)
 		{
@@ -4404,8 +4409,8 @@ car_resume:
 			qboolean retract_hold = (crash_bomb_retract && crash_bomb_retract->value != 0.0f
 				&& client->kpx_bomb_prog > 0
 				&& (client->ps.pmove.pm_flags & PMF_DUCKED)
-				&& ((ent->crashType == CRASH_BOMBHOLDER && ent->at_target_frame > (level.framenum - 5) && !level.bomb_activated)
-					|| (client->pers.team == 1 && ent->deactivate_frame > (level.framenum - 5) && level.bomb_activated && !level.defused)));
+				&& ((ent->crashType == CRASH_BOMBHOLDER && ent->at_target_frame > (level.framenum - framerate / 2) && !level.bomb_activated)
+					|| (client->pers.team == 1 && ent->deactivate_frame > (level.framenum - framerate / 2) && level.bomb_activated && !level.defused)));
 			if (!retract_hold)
 			{
 				gitem_t *ret = client->kpx_easy_bomb_return;
@@ -4424,7 +4429,7 @@ car_resume:
 	// fire weapon from final position if needed
 	if (client->latched_buttons & BUTTON_ATTACK)
 	{
-		if (!client->weapon_thunk)
+		if (!client->weapon_thunk && client->canattack)
 		{
 			client->weapon_thunk = true;
 			Think_Weapon (ent);
@@ -4712,11 +4717,11 @@ void ClientBeginServerFrame (edict_t *ent)
 		ent->client->jetpack_warned = false;
 
 		if (ent->client->jetpack_power < 15.0)
-			ent->client->jetpack_power += 0.05;
+			ent->client->jetpack_power += 0.5f * FRAMETIME;
 	}
 	else
 	{
-		ent->client->jetpack_power -= 0.1;
+		ent->client->jetpack_power -= FRAMETIME;
 
 		if (ent->client->jetpack_power <= 0.0)
 		{	// disable the jetpack

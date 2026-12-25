@@ -398,7 +398,7 @@ void Use_Quad (edict_t *ent, gitem_t *item)
 	}
 	else
 	{
-		timeout = 300;
+		timeout = 30 * framerate;
 	}
 
 	if (ent->client->quad_framenum > level.framenum)
@@ -429,7 +429,7 @@ void Use_QuadFire (edict_t *ent, gitem_t *item)
 	}
 	else
 	{
-		timeout = 300;
+		timeout = 30 * framerate;
 	}
 
 	if (ent->client->quadfire_framenum > level.framenum)
@@ -451,9 +451,9 @@ void Use_Breather (edict_t *ent, gitem_t *item)
 	ValidateSelectedItem (ent);
 
 	if (ent->client->breather_framenum > level.framenum)
-		ent->client->breather_framenum += 300;
+		ent->client->breather_framenum += 30 * framerate;
 	else
-		ent->client->breather_framenum = level.framenum + 300;
+		ent->client->breather_framenum = level.framenum + 30 * framerate;
 
 //	gi.sound(ent, CHAN_ITEM, gi.soundindex("items/damage.wav"), 1, ATTN_NORM, 0);
 }
@@ -466,9 +466,9 @@ void Use_Envirosuit (edict_t *ent, gitem_t *item)
 	ValidateSelectedItem (ent);
 
 	if (ent->client->enviro_framenum > level.framenum)
-		ent->client->enviro_framenum += 300;
+		ent->client->enviro_framenum += 30 * framerate;
 	else
-		ent->client->enviro_framenum = level.framenum + 300;
+		ent->client->enviro_framenum = level.framenum + 30 * framerate;
 
 //	gi.sound(ent, CHAN_ITEM, gi.soundindex("items/damage.wav"), 1, ATTN_NORM, 0);
 }
@@ -481,9 +481,9 @@ void	Use_Invulnerability (edict_t *ent, gitem_t *item)
 	ValidateSelectedItem (ent);
 
 	if (ent->client->invincible_framenum > level.framenum)
-		ent->client->invincible_framenum += 300;
+		ent->client->invincible_framenum += 30 * framerate;
 	else
-		ent->client->invincible_framenum = level.framenum + 300;
+		ent->client->invincible_framenum = level.framenum + 30 * framerate;
 
 	// JOSEPH 29-MAR-99 
 	//gi.sound(ent, CHAN_ITEM, gi.soundindex("items/protect.wav"), 1, ATTN_NORM, 0);
@@ -1457,7 +1457,7 @@ void wait_for_Bomb(edict_t *self)
 			}
 		}
 		// after 60 seconds an armed bomb will explode, freeing this entity also
-		else if (self->armframe <= (level.framenum - 600)) { // MH: raised to 60s
+		else if (self->armframe <= (level.framenum - 60 * framerate)) { // MH: raised to 60s
 			gi.sound(self, CHAN_VOICE, gi.soundindex("world/c4boom.wav"), 1, ATTN_NORM, 0);
 			bombquake();
 
@@ -1469,23 +1469,23 @@ void wait_for_Bomb(edict_t *self)
 
 			explode_bomb(self, self, self); // MH: explode after setting roundover to prevent deaths counting
 		}
-		else if(level.framenum == self->soundframe){
+		else if(level.framenum >= self->soundframe){
 			// MH: new bomb flashing and beeping
 			if (!self->s.skinnum)
 			{
 				gi.sound(self, CHAN_VOICE, gi.soundindex("world/c4_1.wav"), 1, ATTN_NORM, 0);
-				self->soundframe += 2;
+				self->soundframe = level.framenum + (2 * framerate) / 10;
 				self->s.effects |= EF_FLAG1; // red light
 				self->s.skinnum = 1;
 			}
-			else if ((level.framenum - self->armframe) >= 570)
+			else if ((level.framenum - self->armframe) >= 57 * framerate)
 			{
 				gi.sound(self, CHAN_VOICE, gi.soundindex("world/c4_5.wav"), 1, ATTN_NORM, 0);
-				self->soundframe += 15;
+				self->soundframe = level.framenum + (15 * framerate) / 10;
 			}
 			else
 			{
-				self->soundframe += 1 + (self->armframe + 560 - level.framenum) / 20;
+				self->soundframe = level.framenum + (framerate / 10) + (self->armframe + 56 * framerate - level.framenum) / 20;
 				self->s.effects = 0;
 				self->s.skinnum = 0;
 			}

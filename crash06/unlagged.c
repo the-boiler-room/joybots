@@ -25,6 +25,10 @@ Adapted and modified for Kingpin by Monkey Harris.
 
 #include "g_local.h"
 
+static int G_FrameTimeMs( int framenum ) {
+	return (int)(((long long)framenum * 1000) / framerate);
+}
+
 /*
 ============
 G_ResetHistory
@@ -70,7 +74,7 @@ void G_StoreHistory( edict_t *ent ) {
 	VectorCopy( ent->mins, ent->client->history[head].mins );
 	VectorCopy( ent->maxs, ent->client->history[head].maxs );
 	VectorCopy( ent->s.origin, ent->client->history[head].origin );
-	ent->client->history[head].time = level.framenum * 100;
+	ent->client->history[head].time = G_FrameTimeMs( level.framenum );
 }
 
 
@@ -124,12 +128,12 @@ static void G_TimeShiftClient( edict_t *ent, int time ) {
 
 	{
 		// make sure it doesn't get re-saved
-		if ( ent->client->saved.time != level.framenum * 100 ) {
+		if ( ent->client->saved.time != G_FrameTimeMs( level.framenum ) ) {
 			// save the current origin and bounding box
 			VectorCopy( ent->mins, ent->client->saved.mins );
 			VectorCopy( ent->maxs, ent->client->saved.maxs );
 			VectorCopy( ent->s.origin, ent->client->saved.origin );
-			ent->client->saved.time = level.framenum * 100;
+			ent->client->saved.time = G_FrameTimeMs( level.framenum );
 		}
 
 		if (!ent->client->history[j].time) // didn't exist at time
@@ -139,9 +143,9 @@ static void G_TimeShiftClient( edict_t *ent, int time ) {
 		}
 		if (j == k) {
 			// ahead of the stored history, use head and current position
-			int		endtime = level.framenum * 100 + curtime - level.frameStartTime;
+			int		endtime = G_FrameTimeMs( level.framenum ) + curtime - level.frameStartTime;
 			float	frac = (float)(time - ent->client->history[j].time) /
-				(float)(endtime - ent->client->history[j].time);
+				(float)(endtime > ent->client->history[j].time ? endtime - ent->client->history[j].time : 1);
 
 			// interpolate between the two origins to give position at time index "time"
 			TimeShiftLerp( frac,
@@ -221,7 +225,8 @@ void G_DoTimeShiftFor( edict_t *ent ) {
 
 	// if it's enabled server-side and the client wants it
 	if (antilag->value && ent->client && !ent->client->pers.noantilag) {
-		time = (level.framenum - 1) * 100 + curtime - level.frameStartTime - ent->client->ping;
+		int cfps = ent->client->framerate > 0 ? ent->client->framerate : 10;
+		time = G_FrameTimeMs( level.framenum ) - (1000 / cfps) + curtime - level.frameStartTime - ent->client->ping;
 		G_TimeShiftAllClients( time, ent );
 	}
 }
@@ -236,7 +241,7 @@ Move a client back to where he was before the time shift
 */
 void G_UnTimeShiftClient( edict_t *ent ) {
 	// if it was saved
-	if ( ent->client->saved.time == level.framenum * 100 ) {
+	if ( ent->client->saved.time == G_FrameTimeMs( level.framenum ) ) {
 		// move it back
 		VectorCopy( ent->client->saved.mins, ent->mins );
 		VectorCopy( ent->client->saved.maxs, ent->maxs );

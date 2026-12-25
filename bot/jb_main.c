@@ -725,8 +725,9 @@ edict_t *JB_SpawnBot(const char *name_or_generic, int team, float skill_mult, qb
     ent->client->showscores = NO_SCOREBOARD;
 
 #ifdef JB_MOD_CRASH
+    ent->client->framerate = framerate;
     ent->radio_power = 1;
-    if (level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 150 > level.framenum))
+    if (level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 15 * framerate > level.framenum))
     {
         ent->playing_ingame = TRUE;
         ent->client->pers.spectator = PLAYING;
@@ -976,7 +977,7 @@ qboolean JB_SetBotTeam(const char *botname, int team)
                 e->playing_ingame = FALSE;
                 ClientBeginDeathmatch(e);
             }
-            if (level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 150 > level.framenum))
+            if (level.modeset == PRE_MATCH || (level.modeset == MATCH && level.startframe + 15 * framerate > level.framenum))
             {
                 e->playing_ingame = TRUE;
                 e->client->pers.spectator = PLAYING;

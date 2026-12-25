@@ -336,8 +336,8 @@ void Assign_BOMBHOLDER()
 int Crash_RoundHoldFrames (void)
 {
 	if (crash_round_hold && crash_round_hold->value != 0)
-		return 30;
-	return 10;
+		return 3 * framerate;
+	return framerate;
 }
 
 qboolean Crash_IsRoundHoldActive (void)

@@ -3953,7 +3953,7 @@ void beacon_think (edict_t *ent)
 
 	ignore = ent;
  
-	ent->s.angles[YAW] += anglemod(level.time * 0.1);
+	ent->s.angles[YAW] += anglemod(level.time * FRAMETIME);
  
 	AngleVectors (ent->s.angles, forward, NULL, NULL );
 

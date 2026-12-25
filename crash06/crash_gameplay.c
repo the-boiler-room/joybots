@@ -641,7 +641,7 @@ void CheckRestartRound ()
 		(strcmp(timelimit->string, default_timelimit) != 0)
 		|| level.framenum > 0x100000) // MH: reset if map started a long time ago, before counters overflow
 	{
-		if(level.framenum > level.startframe + 500){
+		if(level.framenum > level.startframe + 50 * framerate){
 			for_each_player (doot,k){
 				if (JB_IsBot(doot))
 					continue;
@@ -667,7 +667,7 @@ void CheckRestartRound ()
 			}
 			level.matchend_msg = TRUE;
 		}
-		if(level.framenum > level.round_end_frame + 60)
+		if(level.framenum > level.round_end_frame + 6 * framerate)
 			CrashRoundRestart();	
 		return;
 	}
@@ -816,7 +816,7 @@ void CheckEndMatch () // check if time,frag,cash limits have been reached in a m
 		}
 
 		// MH: play a sound message from winning team
-		if (level.framenum == level.round_end_frame + 10)
+		if (level.framenum == level.round_end_frame + framerate)
 		{
 			int winner = 0;
 			switch (level.roundover_type)
@@ -842,7 +842,7 @@ void CheckEndMatch () // check if time,frag,cash limits have been reached in a m
 				gi.sound(g_edicts, CHAN_AUTO, gi.soundindex(va("radio_%s/yes.wav", winner == 1 ? "crash" : "gang")), 1, ATTN_NONE, 0);
 		}
 
-		if(level.framenum > level.round_end_frame + 60){
+		if(level.framenum > level.round_end_frame + 6 * framerate){
 			level.roundnum++;
 			CrashRoundRestart();
 		}
@@ -918,7 +918,7 @@ void CheckEndMatch () // check if time,frag,cash limits have been reached in a m
 		level.roundover_type = TEAM_2_DEAD;
 		return;
 	}
-	else if(timelimit->value && level.framenum > (level.startframe + ((int)timelimit->value) * 600 - 1)) // MH: allow no time limit
+	else if(timelimit->value && level.framenum > (level.startframe + ((int)timelimit->value) * 60 * framerate - 1)) // MH: allow no time limit
 	{
 		level.round_end_frame = level.framenum;
 		level.roundover = TRUE;
@@ -934,9 +934,9 @@ void CheckEndMatch () // check if time,frag,cash limits have been reached in a m
 void CheckVote() // check the timelimit for an admin or map vote
 {
 	// MH: 30s warning (fixed 0.6d typo: level.framenum == level.voteframe + 600)
-	if (level.framenum == (level.voteframe + 600))
+	if (level.framenum == (level.voteframe + 60 * framerate))
 		gi.bprintf(PRINT_HIGH, "30 seconds left for voting\n");
-	else if (level.framenum >= (level.voteframe + 900)) // MH: reduced from 1200
+	else if (level.framenum >= (level.voteframe + 90 * framerate)) // MH: reduced from 1200
 	{
 		switch (level.voteset)
 		{
@@ -1057,7 +1057,7 @@ void CheckEndVoteTime()
 
 	if (vote_winner)
 	{
-		if (level.framenum > (level.startframe + 310))
+		if (level.framenum > (level.startframe + 31 * framerate))
 			level.exitintermission = true;
 		return;
 	}
@@ -1074,7 +1074,7 @@ void CheckEndVoteTime()
 		}
 	}
 
-	if (level.framenum >= (level.startframe + 300))
+	if (level.framenum >= (level.startframe + 30 * framerate))
 	{
 		vote_winner = 1;
 		for (i = 2; i <= num_vote_set; i++)

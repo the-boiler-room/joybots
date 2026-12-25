@@ -38,6 +38,7 @@
 #define GMF_CLIENTTEAM		0x100	// server is able to read team field from gclient_s struct to include in Gamespy status request replies
 #define GMF_CLIENTNOENTS	0x200	// server is able to read noents field from gclient_s struct to send no entities to client
 #define GMF_WANT_COUNTRY	0x400	// inform game DLL of client's country in ClientConnect userinfo
+#define GMF_VARIABLE_FPS	0x800	// game supports variable server FPS (sv_fps) and wants framerate gclient_s field
 #ifndef GMF_KPX_ANTILAG_SCOPE
 #define GMF_KPX_ANTILAG_SCOPE	0x1000	// game wraps hitscan traces + MDX_HitCheck with BeginFireScope/EndFireScope
 #endif
@@ -244,7 +245,11 @@ const char *KPX_GetServerVersion (void);
 #define FL_RESPAWN				0x80000000	// used for item respawning
 
 
-#define	FRAMETIME		0.1
+extern int framerate;
+extern float frametime;
+#define	FRAMETIME		frametime
+#define IsKeyFrame()	(!((level.framenum * 10) % framerate))
+#define IsDroppedFrame(e)	((level.framenum * ((e)->client->framerate > 0 ? (e)->client->framerate : 10)) % framerate)
 
 // memory tags to allow dynamic memory to be cleaned up
 #define	TAG_GAME	765		// clear when unloading the dll
@@ -1501,7 +1506,7 @@ void G_DoTimeShiftFor( edict_t *ent );
 void G_UndoTimeShiftFor( edict_t *ent );
 void G_UnTimeShiftClient( edict_t *ent );
 
-#define NUM_CLIENT_HISTORY 6
+#define NUM_CLIENT_HISTORY 64
 
 // everything we need to know to backward reconcile
 typedef struct {
@@ -1693,6 +1698,8 @@ struct gclient_s
 	int			latched_buttons;
 
 	qboolean	weapon_thunk;
+	int			framehold;
+	qboolean	canattack;
 
 	gitem_t		*newweapon;
 

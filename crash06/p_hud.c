@@ -549,12 +549,12 @@ void NoScoreboardMessage (edict_t *ent)
 	stringlength = 0;
 
 	// MH: show message to bomber/VIP at start of round
-	if (ent->crashType == CRASH_BOMBHOLDER && level.framenum < ent->client->resp.enterframe + 30)
+	if (ent->crashType == CRASH_BOMBHOLDER && level.framenum < ent->client->resp.enterframe + 3 * framerate)
 	{
 		strcpy(string, "xm -235 yv -9 dmstr 999 \"You have the bomb! Try to plant it at a target!\" " );
 		stringlength = strlen(string);
 	}
-	else if (ent->crashType == CRASH_VIP && level.framenum < ent->client->resp.enterframe + 30)
+	else if (ent->crashType == CRASH_VIP && level.framenum < ent->client->resp.enterframe + 3 * framerate)
 	{
 		strcpy(string, "xm -270 yv -9 dmstr 999 \"You are the VIP! Try to get to the escape point alive!\" " );
 		stringlength = strlen(string);
@@ -660,7 +660,7 @@ void RadarScoreboardMessage (edict_t *ent)
 			sy = 68 + dp[0];   
 
 			// MH: indicate vip or bomb holder
-			if ((e->crashType == CRASH_VIP || e->crashType == CRASH_BOMBHOLDER) && (level.framenum % 10) < 5)
+			if ((e->crashType == CRASH_VIP || e->crashType == CRASH_BOMBHOLDER) && (level.framenum % framerate) < (framerate / 2))
 				Com_sprintf (entry, sizeof(entry),
 					"xl %i yt %i picn %s ",
 					sx, sy, PIC_DOT2_TAG );
@@ -1027,7 +1027,7 @@ void BomberScoreboardMessage (edict_t *ent)
 		ent = ent->client->chase_target;
 	}
 
-	time_diff = (level.framenum - ent->activate_bomb_frame);
+	time_diff = ((level.framenum - ent->activate_bomb_frame) * 10) / framerate;
 	if (time_diff < 0)
 		time_diff = 0;
 
@@ -2041,18 +2041,18 @@ void DeathmatchScoreboard (edict_t *ent)
 	gi.unicast (ent, !ent->client->resp.scoreboard_frame); // MH: make reliable if it's a requested (not periodic) update
 
 	// MH: set next refresh
-	if (ent->client->showscores == NO_SCOREBOARD && ent->crashType && level.framenum < ent->client->resp.enterframe + 30)
-		ent->client->resp.scoreboard_frame = ent->client->resp.enterframe + 30; // remove bomb/vip message after 3s
+	if (ent->client->showscores == NO_SCOREBOARD && ent->crashType && level.framenum < ent->client->resp.enterframe + 3 * framerate)
+		ent->client->resp.scoreboard_frame = ent->client->resp.enterframe + 3 * framerate; // remove bomb/vip message after 3s
 	else if (ent->client->showscores == NO_SCOREBOARD || ent->client->showscores == SCORE_MOTD)
 		ent->client->resp.scoreboard_frame = 0x7fffffff; // don't refresh MOTD
 /*	else if (ent->client->showscores == SCORE_RADAR)
 		ent->client->resp.scoreboard_frame = level.framenum + 5; // 0.5s for radar*/
 	else if (ent->client->showscores == SCORE_BOMB)
-		ent->client->resp.scoreboard_frame = level.framenum + 5; // 0.5s for bomb planting/defusing
-	else if (ent->client->showscores == SCORE_MAP_VOTE && level.framenum < level.startframe + 300)
-		ent->client->resp.scoreboard_frame = (level.framenum + 10 < level.startframe + 300 ? level.framenum + 10 : level.startframe + 300);
+		ent->client->resp.scoreboard_frame = level.framenum + framerate / 2; // 0.5s for bomb planting/defusing
+	else if (ent->client->showscores == SCORE_MAP_VOTE && level.framenum < level.startframe + 30 * framerate)
+		ent->client->resp.scoreboard_frame = (level.framenum + framerate < level.startframe + 30 * framerate ? level.framenum + framerate : level.startframe + 30 * framerate);
 	else
-		ent->client->resp.scoreboard_frame = level.framenum + 30; // 3s default
+		ent->client->resp.scoreboard_frame = level.framenum + 3 * framerate; // 3s default
 }
 
 
@@ -2721,10 +2721,10 @@ void G_SetStats (edict_t *ent)
 
 */
 		if (/*(level.modeset == PRE_MATCH) ||*/ (level.modeset == MATCH)) // MH: removed from pre-match mode
-			if (level.framenum > (level.startframe + (((int)timelimit->value  * 600) - 605)))  
-				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 600) + level.startframe - level.framenum ) / 10);
+			if (level.framenum > (level.startframe + (((int)timelimit->value  * 60 * framerate) - (60 * framerate + framerate / 2))))  
+				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 60 * framerate) + level.startframe - level.framenum ) / framerate);
 			else
-				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 600) + level.startframe - level.framenum ) / 600);
+				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 60 * framerate) + level.startframe - level.framenum ) / (60 * framerate));
 		else 
 			ent->client->ps.stats[STAT_BAGCASH] = 0;
 
@@ -2758,10 +2758,10 @@ void G_SetStats (edict_t *ent)
 	}
 	else if (level.map_startframe)
 	{
-		if (level.framenum > (level.map_startframe + (((int)map_timelimit->value  * 600) - 605)))  
-			ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 600) + level.map_startframe - level.framenum ) / 10);
+		if (level.framenum > (level.map_startframe + (((int)map_timelimit->value  * 60 * framerate) - (60 * framerate + framerate / 2))))  
+			ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 60 * framerate) + level.map_startframe - level.framenum ) / framerate);
 		else
-			ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 600) + level.map_startframe - level.framenum ) / 600);
+			ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 60 * framerate) + level.map_startframe - level.framenum ) / (60 * framerate));
 	}
 	else 
 		ent->client->ps.stats[STAT_TIMER] = (int)map_timelimit->value;
@@ -2859,15 +2859,18 @@ void G_SetStats (edict_t *ent)
 	if (!JB_IsBot (ent) && ent->client->pers.kpx_client && ent->playing_ingame && !ent->deadflag
 		&& ent->health > 0 && Crash_IsRoundHoldActive ())
 	{
-		int total_f = Crash_RoundHoldFrames ();
-		int rem_f = (level.modeset == MATCH && level.is_spawn)
-			? (level.startframe + total_f - level.framenum) : total_f;
-		if (rem_f < 1) rem_f = 1;
-		if (rem_f > total_f) rem_f = total_f;
-		gi.WriteByte (svc_stufftext);
-		gi.WriteString (va ("\x7fp chold %d %d\n", rem_f * 100, total_f * 100));
-		gi.unicast (ent, false);
-		ent->client->resp.kpx_hold_sent = true;
+		if (!ent->client->resp.kpx_hold_sent || IsKeyFrame ())
+		{
+			int total_f = Crash_RoundHoldFrames ();
+			int rem_f = (level.modeset == MATCH && level.is_spawn)
+				? (level.startframe + total_f - level.framenum) : total_f;
+			if (rem_f < 1) rem_f = 1;
+			if (rem_f > total_f) rem_f = total_f;
+			gi.WriteByte (svc_stufftext);
+			gi.WriteString (va ("\x7fp chold %d %d\n", (rem_f * 1000) / framerate, (total_f * 1000) / framerate));
+			gi.unicast (ent, false);
+			ent->client->resp.kpx_hold_sent = true;
+		}
 	}
 	else if (ent->client->resp.kpx_hold_sent)
 	{
@@ -3768,7 +3771,7 @@ void UpdateRadarHUD (edict_t *ent)
 			sy = 50 + 68 + dp[0] + 0.5; // MH: lower the radar for console overlay
 
 			// MH: indicate vip or bomb holder
-			if ((e->crashType == CRASH_VIP || e->crashType == CRASH_BOMBHOLDER) && (level.framenum % 10) < 5)
+			if ((e->crashType == CRASH_VIP || e->crashType == CRASH_BOMBHOLDER) && (level.framenum % framerate) < (framerate / 2))
 				Com_sprintf (entry, sizeof(entry),
 					"xl %i yt %i picn %s ",
 					sx, sy, PIC_DOT2_TAG );
@@ -3785,7 +3788,7 @@ void UpdateRadarHUD (edict_t *ent)
 	}
 
 	// MH: show dropped bomb
-	if (view_team == 2 && level.crash_gametype == BOMB_MAP && (level.framenum % 10) < 5 && (e = G_Find(NULL, FOFS(classname), "weapon_bomb")))
+	if (view_team == 2 && level.crash_gametype == BOMB_MAP && (level.framenum % framerate) < (framerate / 2) && (e = G_Find(NULL, FOFS(classname), "weapon_bomb")))
 	{
 		VectorSubtract (ref->s.origin, e->s.origin, v);
 		v[2] = 0;

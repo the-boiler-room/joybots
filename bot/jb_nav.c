@@ -121,7 +121,7 @@ qboolean JB_ShouldBraveFire(edict_t *bot_ent, jb_bot_t *b)
         edict_t *bomb = b->goal_ent;
         if (bomb && bomb->inuse && bomb->armed)
         {
-            float elapsed = (float)(level.framenum - bomb->armframe) * 0.1f;
+            float elapsed = (float)(level.framenum - bomb->armframe) * FRAMETIME;
             float fuse_rem = 60.0f - elapsed;
             if (fuse_rem < 16.0f || VectorDistance(bot_ent->s.origin, bomb->s.origin) < 220.0f)
                 return true;

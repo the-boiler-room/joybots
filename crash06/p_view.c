@@ -374,7 +374,7 @@ void SV_CalcGunOffset (edict_t *ent)
 		ent->client->ps.gunangles[PITCH] = xyspeed * bobfracsin * 0.005;
 
 		// gun angles from delta movement (0.6d: keeps gun aligned)
-		oldviewangles = ent->client->oldviewangles[(level.framenum - 1) & 7];
+		oldviewangles = ent->client->oldviewangles[(level.framenum - (framerate < 80 ? framerate / 10 : 0)) & 7];
 		for (i = 0; i < 3; i++)
 		{
 			delta = oldviewangles[i] - ent->client->ps.viewangles[i];
@@ -438,6 +438,10 @@ void SV_CalcBlend (edict_t *ent)
 	int		contents;
 	vec3_t	vieworg;
 	int		remaining;
+	int		cfps;
+
+	if (IsDroppedFrame(ent))
+		return;
 
 	ent->client->ps.blend[0] = ent->client->ps.blend[1] = 
 		ent->client->ps.blend[2] = ent->client->ps.blend[3] = 0;
@@ -466,42 +470,42 @@ void SV_CalcBlend (edict_t *ent)
 	if (ent->client->quad_framenum > level.framenum)
 	{
 		remaining = ent->client->quad_framenum - level.framenum;
-		if (remaining == 30)	// beginning to fade
+		if (remaining == 3 * framerate)	// beginning to fade
 			gi.sound(ent, CHAN_ITEM, gi.soundindex("items/damage2.wav"), 1, ATTN_NORM, 0);
-		if (remaining > 30 || (remaining & 4) )
+		if (remaining > 3 * framerate || ((remaining * 10 / framerate) & 4) )
 			SV_AddBlend (0, 0, 1, 0.08, ent->client->ps.blend);
 	}
 	// RAFAEL
 	else if (ent->client->quadfire_framenum > level.framenum)
 	{
 		remaining = ent->client->quadfire_framenum - level.framenum;
-		if (remaining == 30)	// beginning to fade
+		if (remaining == 3 * framerate)	// beginning to fade
 			gi.sound(ent, CHAN_ITEM, gi.soundindex("items/quadfire2.wav"), 1, ATTN_NORM, 0);
-		if (remaining > 30 || (remaining & 4) )
+		if (remaining > 3 * framerate || ((remaining * 10 / framerate) & 4) )
 			SV_AddBlend (1, 0.2, 0.5, 0.08, ent->client->ps.blend);
 	}
 	else if (ent->client->invincible_framenum > level.framenum)
 	{
 		remaining = ent->client->invincible_framenum - level.framenum;
-		if (remaining == 30)	// beginning to fade
+		if (remaining == 3 * framerate)	// beginning to fade
 			gi.sound(ent, CHAN_ITEM, gi.soundindex("items/protect2.wav"), 1, ATTN_NORM, 0);
-		if (remaining > 30 || (remaining & 4) )
+		if (remaining > 3 * framerate || ((remaining * 10 / framerate) & 4) )
 			SV_AddBlend (1, 1, 0, 0.08, ent->client->ps.blend);
 	}
 	else if (ent->client->enviro_framenum > level.framenum)
 	{
 		remaining = ent->client->enviro_framenum - level.framenum;
-		if (remaining == 30)	// beginning to fade
+		if (remaining == 3 * framerate)	// beginning to fade
 			gi.sound(ent, CHAN_ITEM, gi.soundindex("items/airout.wav"), 1, ATTN_NORM, 0);
-		if (remaining > 30 || (remaining & 4) )
+		if (remaining > 3 * framerate || ((remaining * 10 / framerate) & 4) )
 			SV_AddBlend (0, 1, 0, 0.08, ent->client->ps.blend);
 	}
 	else if (ent->client->breather_framenum > level.framenum)
 	{
 		remaining = ent->client->breather_framenum - level.framenum;
-		if (remaining == 30)	// beginning to fade
+		if (remaining == 3 * framerate)	// beginning to fade
 			gi.sound(ent, CHAN_ITEM, gi.soundindex("items/airout.wav"), 1, ATTN_NORM, 0);
-		if (remaining > 30 || (remaining & 4) )
+		if (remaining > 3 * framerate || ((remaining * 10 / framerate) & 4) )
 			SV_AddBlend (0.4, 1, 0.4, 0.04, ent->client->ps.blend);
 	}
 
@@ -547,12 +551,13 @@ void SV_CalcBlend (edict_t *ent)
 		SV_AddBlend (0.85, 0.7, 0.3, ent->client->bonus_alpha, ent->client->ps.blend);
 
 	// drop the damage value
-	ent->client->damage_alpha -= 0.06;
+	cfps = ent->client->framerate > 0 ? ent->client->framerate : 10;
+	ent->client->damage_alpha -= 0.6f / (float)cfps;
 	if (ent->client->damage_alpha < 0)
 		ent->client->damage_alpha = 0;
 
 	// drop the bonus value
-	ent->client->bonus_alpha -= 0.1;
+	ent->client->bonus_alpha -= 1.0f / (float)cfps;
 	if (ent->client->bonus_alpha < 0)
 		ent->client->bonus_alpha = 0;
 }
@@ -871,7 +876,7 @@ void P_WorldEffects (void)
 		{
 			current_player->air_finished = level.time + 10;
 
-			if (((int)(current_client->breather_framenum - level.framenum) % 25) == 0)
+			if (((int)(current_client->breather_framenum - level.framenum) % ((25 * framerate) / 10)) == 0)
 			{
 				// JOSEPH 29-MAR-99
 				//if (!current_client->breather_sound)
@@ -921,7 +926,7 @@ void P_WorldEffects (void)
 	//
 	// check for sizzle damage
 	//
-	if (waterlevel && (current_player->watertype&(CONTENTS_LAVA|CONTENTS_SLIME)) )
+	if (waterlevel && (current_player->watertype&(CONTENTS_LAVA|CONTENTS_SLIME)) && IsKeyFrame() )
 	{
 		if (current_player->watertype & CONTENTS_LAVA)
 		{
@@ -978,7 +983,7 @@ void G_SetClientEffects (edict_t *ent)
 	{
 		ent->s.effects |= EF_FLAMETHROWER;
 
-		if (ent->health <= 0)
+		if (ent->health <= 0 && IsKeyFrame())
 			ent->onfiretime -= 1;
 	}
 
@@ -1167,9 +1172,15 @@ void G_SetClientFrame (edict_t *ent)
 
 	client = ent->client;
 
+	// synchronise with weapon animation (10 Hz pacing)
+	if (!ent->deadflag && client->framehold)
+		return;
+
 	// MH: handle death anim first
 	if (client->anim_priority == ANIM_DEATH)
 	{
+		if (client->framehold)
+			return;
 		if (ent->s.frame < client->anim_end)
 			ent->s.frame++;
 		return;		// stay there
@@ -1758,7 +1769,7 @@ void ClientEndServerFrame (edict_t *ent)
 	current_client = ent->client;
 
 	// MH: moved from ClientThink
-	if (ent->client->chase_target)
+	if (ent->client->chase_target && !IsDroppedFrame(ent))
 		UpdateChaseCam(ent);
 
 	if (kpded2)
@@ -1890,11 +1901,11 @@ void ClientEndServerFrame (edict_t *ent)
 	else if (ent->groundentity)
 	{	// so bobbing only cycles when on ground
 		if (xyspeed > 210)
-			bobmove = 0.25;
+			bobmove = 2.5f * FRAMETIME;
 		else if (xyspeed > 100)
-			bobmove = 0.125;
+			bobmove = 1.25f * FRAMETIME;
 		else
-			bobmove = 0.0625;
+			bobmove = 0.625f * FRAMETIME;
 	}
 	else
 		bobmove = 0; // MH: stop bobbing when off ground
@@ -1971,14 +1982,20 @@ if (!(ent->flags & (FL_HOVERCAR | FL_HOVERCAR_GROUND | FL_BIKE))) // 0.6d: ! mis
 	VectorCopy (ent->velocity, ent->client->oldvelocity);
 	VectorCopy (ent->client->ps.viewangles, ent->client->oldviewangles[level.framenum & 7]);
 
-	// clear weapon kicks
-	VectorClear (ent->client->kick_origin);
-
-	// Ridah, fade out kicks, which are used for mono's
-	if (!(ent->flags & FL_BIKE))
+	// don't clear kicks until everyone may see them (for eyecam chase / 10 Hz clients)
+	if (IsKeyFrame())
 	{
-		VectorClear (ent->client->kick_angles);
+		// clear weapon kicks
+		VectorClear (ent->client->kick_origin);
+
+		// Ridah, fade out kicks, which are used for mono's
+		if (!(ent->flags & FL_BIKE))
+		{
+			VectorClear (ent->client->kick_angles);
+		}
 	}
+
+	ent->client->framehold++;
 
 	// MH: antilag stuff
 	if (antilag->value)
@@ -1990,7 +2007,7 @@ if (!(ent->flags & (FL_HOVERCAR | FL_HOVERCAR_GROUND | FL_BIKE))) // 0.6d: ! mis
 
 updatescore:
 	// MH: switch from MOTD to scoreboard after 20s
-	if (ent->client->showscores == SCORE_MOTD && (level.framenum == (ent->client->resp.enterframe + 200)))
+	if (ent->client->showscores == SCORE_MOTD && (level.framenum == (ent->client->resp.enterframe + 20 * framerate)))
 	{
 		ent->client->showscores = SCOREBOARD_1;
 		ent->client->resp.scoreboard_frame = 0;
@@ -2007,6 +2024,8 @@ updatescore:
 	if (JB_IsBot(ent))
 		return;
 	if (curtime - ent->client->pers.lastpacket > 100)
+		return;
+	if (IsDroppedFrame(ent))
 		return;
 
 	// MH/KPX: update extended HUD + radar (10Hz for KPX smooth radar including spectators, 2Hz for legacy)
@@ -2025,11 +2044,12 @@ updatescore:
 	{
 		if (ent->client->pers.kpx_crdr)
 		{
-			UpdateRadarHUD(ent);
+			if (IsKeyFrame())
+				UpdateRadarHUD(ent);
 		}
 		else if (ent->playing_ingame)
 		{
-			if (!((level.framenum - ent->client->resp.enterframe) % 5))
+			if (!((level.framenum - ent->client->resp.enterframe) % (framerate / 2)))
 			{
 				UpdateRadarHUD(ent);
 				if (!kpded2)
@@ -2047,7 +2067,7 @@ updatescore:
 				{
 					SetExtendedHUD(ent, ct->client->resp.exhud, true);
 				}
-				else if (!((level.framenum - ent->client->resp.enterframe) % 5))
+				else if (!((level.framenum - ent->client->resp.enterframe) % (framerate / 2)))
 				{
 					UpdateRadarHUD(ent);
 					if (!kpded2)

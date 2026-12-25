@@ -1106,7 +1106,7 @@ void JB_CrashBuildSitrep(edict_t *bot_ent, jb_bot_t *b, jb_crash_sitrep_t *out)
     out->dropped_bomb = drop_bomb;
     if (armed_bomb)
     {
-        float elapsed = (float)(level.framenum - armed_bomb->armframe) * 0.1f;
+        float elapsed = (float)(level.framenum - armed_bomb->armframe) * FRAMETIME;
         VectorCopy(armed_bomb->s.origin, out->bomb_pos);
         out->bomb_fuse_rem = 60.0f - elapsed;
         if (out->bomb_fuse_rem < 0.0f) out->bomb_fuse_rem = 0.0f;
@@ -1185,7 +1185,7 @@ void JB_CrashBuildSitrep(edict_t *bot_ent, jb_bot_t *b, jb_crash_sitrep_t *out)
             {
                 /* Human teammate live state inference */
                 if (armed_bomb && jb_cr_dist3d(e->s.origin, armed_bomb->s.origin) < 72.0f &&
-                    (e->deactivate_frame > level.framenum - 10 || jb_cr_holding_weapon(e, "defuse")))
+                    (e->deactivate_frame > level.framenum - framerate || jb_cr_holding_weapon(e, "defuse")))
                 {
                     out->mates_defusing++;
                     out->defuser_ent = e;
@@ -2777,7 +2777,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
                                               jb_nav.cr_bomb_sites[b->cr_target_site].absmin,
                                               jb_nav.cr_bomb_sites[b->cr_target_site].absmax,
                                               12.0f) ||
-                           (bot_ent->at_target_frame > level.framenum - 6) ||
+                           (bot_ent->at_target_frame > level.framenum - (6 * framerate) / 10) ||
                            (jb_cr_dist2d(bot_ent->s.origin, jb_nav.cr_bomb_sites[b->cr_target_site].center) < 38.0f &&
                             (float)fabs(bot_ent->s.origin[2] - jb_nav.cr_bomb_sites[b->cr_target_site].center[2]) < 56.0f);
 
@@ -2801,7 +2801,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
                 ucmd->forwardmove = 0;
                 ucmd->sidemove = 0;
                 ucmd->upmove = -400; /* Hold PMF_DUCKED continuously! */
-                if (bot_ent->at_target_frame <= level.framenum - 4)
+                if (bot_ent->at_target_frame <= level.framenum - (4 * framerate) / 10)
                 {
                     vec3_t to_c, fwd, right;
                     VectorSubtract(jb_nav.cr_bomb_sites[b->cr_target_site].center, bot_ent->s.origin, to_c);
@@ -2885,7 +2885,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
                 ucmd->upmove = -400; /* Must hold PMF_DUCKED for full 70 frames! */
 
                 /* Stay physically overlapping the armed bomb (-15..15 bbox) so deactivate_frame stays fresh */
-                if (d2d > 10.0f || bot_ent->deactivate_frame <= level.framenum - 4)
+                if (d2d > 10.0f || bot_ent->deactivate_frame <= level.framenum - (4 * framerate) / 10)
                 {
                     to_b[2] = 0.0f;
                     if (VectorNormalize(to_b) > 2.0f)
@@ -3258,7 +3258,7 @@ float JB_CrashGetTargetBonus(const edict_t *bot_ent, const jb_bot_t *b, const ed
 
     /* Mafia defenders prioritize anyone crouched/defusing the planted bomb! */
     if (level.bomb_activated && bot_ent->client->pers.team == 2 &&
-        (cand->deactivate_frame > level.framenum - 10 || jb_cr_holding_weapon(cand, "defuse")))
+        (cand->deactivate_frame > level.framenum - framerate || jb_cr_holding_weapon(cand, "defuse")))
         bonus += 240.0f;
 
     /* Crash Squad escorts peel immediately onto whoever just hurt the VIP! */

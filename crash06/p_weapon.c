@@ -984,7 +984,7 @@ void Think_FlashLight (edict_t *ent)
 		VectorCopy (tr.endpos, light->s.origin);
 		light->s.renderfx |= RF_BEAM;
 		light->s.effects |= EF_FLASHLIGHT;
-		light->nextthink = level.time + 0.1;
+		light->nextthink = level.time + FRAMETIME;
 		light->think = G_FreeEdict;
 		gi.linkentity (light);
 	}
@@ -1001,8 +1001,7 @@ Called by ClientBeginServerFrame and ClientThink
 */		
 void Think_Weapon (edict_t *ent)
 {
-	// make sure flamethrower is disabled when it should be
-	ent->s.renderfx2 &= ~RF2_FLAMETHROWER;
+	int oldstate, oldframe;
 
 	// if just died, put the weapon away
 	if (ent->health < 1)
@@ -1010,7 +1009,17 @@ void Think_Weapon (edict_t *ent)
 		ent->client->newweapon = NULL;
 		ChangeWeapon (ent);
 	}
-	
+
+	// attacks may be immediate but otherwise wait for 10hz animation timer
+	if (!ent->client->weapon_thunk && ent->client->framehold < framerate / 10)
+		return;
+
+	oldstate = ent->client->weaponstate;
+	oldframe = ent->client->ps.gunframe;
+
+	// make sure flamethrower is disabled when it should be
+	ent->s.renderfx2 &= ~RF2_FLAMETHROWER;
+
 	// JOSEPH 10-FEB-99
 	if (level.bar_lvl)
 		return;
@@ -1035,6 +1044,13 @@ void Think_Weapon (edict_t *ent)
 		ent->client->pers.weapon->weaponthink (ent);
 	}
 
+	if (ent->client->framehold < framerate / 10 && ent->client->weaponstate == oldstate)
+		ent->client->ps.gunframe = oldframe; // state didn't change early, restore current frame
+	else
+	{
+		ent->client->framehold = 0;
+		ent->client->canattack = (ent->client->weaponstate == WEAPON_READY && oldstate != WEAPON_FIRING);
+	}
 }
 
 
@@ -2335,7 +2351,7 @@ void Desert_Fire (edict_t *ent, vec3_t vorigin, int damage)
 	VectorScale (forward, -2, ent->client->kick_origin);
 
 
-    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame+2){ // MH: lower still threshold time
+    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame + (2 * framerate) / 10){ // MH: lower still threshold time
 		//snap - normal fire
 		 ent->client->kick_angles[0] = 0;
 	     fire_bullet (ent, start, forward, damage, kick, 40, 80, MOD_DESERT);
@@ -2666,7 +2682,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 		qboolean easy_bomb_hold = (!Crash_IsRoundHoldActive () && crash_easy_bomb && crash_easy_bomb->value
 			&& (ent->client->kpx_activate_held || ((ent->client->latched_buttons|ent->client->buttons) & BUTTON_ACTIVATE))
 			&& (ent->client->ps.pmove.pm_flags & PMF_DUCKED)
-			&& (ent->at_target_frame > (level.framenum - 5)));
+			&& (ent->at_target_frame > (level.framenum - framerate / 2)));
 
 	if (ent->client->weaponstate == WEAPON_ACTIVATING)
 	{
@@ -2756,7 +2772,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 	{
 		qboolean retract_on = (crash_bomb_retract && crash_bomb_retract->value != 0.0f) ? true : false;
 		qboolean crouched = (ent->client->ps.pmove.pm_flags & PMF_DUCKED) ? true : false;
-		qboolean in_site = (ent->at_target_frame > (level.framenum - 5) && crouched && !level.bomb_activated) ? true : false;
+		qboolean in_site = (ent->at_target_frame > (level.framenum - framerate / 2) && crouched && !level.bomb_activated) ? true : false;
 		qboolean holding = (!Crash_IsRoundHoldActive () && ((((ent->client->latched_buttons|ent->client->buttons) & BUTTON_ATTACK)) || easy_bomb_hold)) ? true : false;
 
 		if (in_site && holding)
@@ -2773,7 +2789,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 				}
 				else
 				{
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				}
 				ent->client->ps.gunframe = 14;
 			}
@@ -2781,23 +2797,23 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				ent->client->ps.gunframe = 15;
 			}
 			else if (ent->client->ps.gunframe == 15)
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				ent->client->ps.gunframe = 16;
 			}
 			else if (ent->client->ps.gunframe == 16)
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 
-				if ((level.framenum - ent->activate_bomb_frame) >= 40) // MH: reduced from 100
+				if ((level.framenum - ent->activate_bomb_frame) >= 4 * framerate) // MH: reduced from 100
 					planted = true;
 			}
 
@@ -2821,7 +2837,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 				drop->armed = TRUE;
 				level.bomb_activated = TRUE;
 				drop->armframe = level.framenum;
-				drop->soundframe = level.framenum + 30; // MH: reduced from 50
+				drop->soundframe = level.framenum + 3 * framerate; // MH: reduced from 50
 
 				ent->crashType = CRASH_NORMAL;
 				ent->client->showscores = NO_SCOREBOARD;
@@ -2845,7 +2861,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 				return;
 			}
 
-			bar_idx = 2 + (level.framenum - ent->activate_bomb_frame) / 5;
+			bar_idx = 2 + (((level.framenum - ent->activate_bomb_frame) * 10) / framerate) / 5;
 			if (bar_idx < 2) bar_idx = 2;
 			if (bar_idx > 9) bar_idx = 9;
 			if (ent->client->showscores != SCORE_BOMB || (retract_on && bar_idx != ent->client->kpx_bomb_last_bar))
@@ -2859,7 +2875,7 @@ void Weapon_Bomb_Frames (edict_t *ent, int FRAME_ACTIVATE_LAST, int FRAME_FIRE_L
 		{
 			/* KPX crash_bomb_retract: unwind planting bar at exact same rate it fills while crouched in site */
 			ent->client->kpx_bomb_prog--;
-			ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+			ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 			if (ent->client->kpx_bomb_prog <= 0)
 			{
 				ent->client->kpx_bomb_prog = 0;
@@ -2961,7 +2977,7 @@ void Weapon_Defuse (edict_t *ent)
 		qboolean easy_defuse_hold = (!Crash_IsRoundHoldActive () && crash_easy_bomb && crash_easy_bomb->value
 			&& (ent->client->kpx_activate_held || ((ent->client->latched_buttons|ent->client->buttons) & BUTTON_ACTIVATE))
 			&& (ent->client->ps.pmove.pm_flags & PMF_DUCKED)
-			&& (ent->deactivate_frame > (level.framenum - 5)));
+			&& (ent->deactivate_frame > (level.framenum - framerate / 2)));
 
 	if (ent->client->weaponstate == WEAPON_ACTIVATING)
 	{
@@ -3031,7 +3047,7 @@ void Weapon_Defuse (edict_t *ent)
 	{
 		qboolean retract_on = (crash_bomb_retract && crash_bomb_retract->value != 0.0f) ? true : false;
 		qboolean crouched = (ent->client->ps.pmove.pm_flags & PMF_DUCKED) ? true : false;
-		qboolean in_defuse = (ent->deactivate_frame > (level.framenum - 5) && crouched && level.bomb_activated && !level.defused) ? true : false;
+		qboolean in_defuse = (ent->deactivate_frame > (level.framenum - framerate / 2) && crouched && level.bomb_activated && !level.defused) ? true : false;
 		qboolean holding = (!Crash_IsRoundHoldActive () && ((((ent->client->latched_buttons|ent->client->buttons) & BUTTON_ATTACK)) || easy_defuse_hold)) ? true : false;
 
 		if (in_defuse && holding)
@@ -3046,7 +3062,7 @@ void Weapon_Defuse (edict_t *ent)
 				}
 				else
 				{
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				}
 				ent->client->ps.gunframe = 8;
 			}
@@ -3054,14 +3070,14 @@ void Weapon_Defuse (edict_t *ent)
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				ent->client->ps.gunframe = 9;
 			}
 			else if (ent->client->ps.gunframe == 9)
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 				gi.sound(ent, CHAN_VOICE, gi.soundindex("world/c4_deac1.wav"), 1, ATTN_NORM, 0);
 				ent->client->ps.gunframe = 10;
 			}
@@ -3069,9 +3085,9 @@ void Weapon_Defuse (edict_t *ent)
 			{
 				ent->client->kpx_bomb_prog++;
 				if (retract_on)
-					ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+					ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 
-				if ((level.framenum - ent->activate_bomb_frame) >= 70) // MH: reduced from 100
+				if ((level.framenum - ent->activate_bomb_frame) >= 7 * framerate) // MH: reduced from 100
 				{
 					edict_t		*player;
 					int			number;
@@ -3101,7 +3117,7 @@ void Weapon_Defuse (edict_t *ent)
 				}
 			}
 
-			bar_idx = 2 + ((level.framenum - ent->activate_bomb_frame) + 5) / 10;
+			bar_idx = 2 + ((((level.framenum - ent->activate_bomb_frame) * 10) / framerate) + 5) / 10;
 			if (bar_idx < 2) bar_idx = 2;
 			if (bar_idx > 9) bar_idx = 9;
 			if (ent->client->showscores != SCORE_BOMB || (retract_on && bar_idx != ent->client->kpx_bomb_last_bar))
@@ -3115,7 +3131,7 @@ void Weapon_Defuse (edict_t *ent)
 		{
 			/* KPX crash_bomb_retract: unwind defusing bar at exact same rate it fills while crouched over armed bomb */
 			ent->client->kpx_bomb_prog--;
-			ent->activate_bomb_frame = level.framenum - ent->client->kpx_bomb_prog;
+			ent->activate_bomb_frame = level.framenum - (ent->client->kpx_bomb_prog * framerate) / 10;
 			if (ent->client->kpx_bomb_prog <= 0)
 			{
 				ent->client->kpx_bomb_prog = 0;
@@ -3195,7 +3211,7 @@ void Weapon_AWP_Fire (edict_t *ent)
 	VectorSet(offset, 0, 0,  ent->viewheight-1);
 	P_ProjectSource (ent->client, ent->s.origin, offset, forward, right, start);
 
-    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame+2){ // MH: lower still threshold time
+    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame + (2 * framerate) / 10){ // MH: lower still threshold time
 		ent->client->kick_angles[0] = -4;
 	}
 	else{
@@ -3265,7 +3281,7 @@ void Weapon_MSG90_Fire (edict_t *ent)
 	VectorSet(offset, 0, 0,  ent->viewheight-1);
 	P_ProjectSource (ent->client, ent->s.origin, offset, forward, right, start);
 
-    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame+2){ // MH: lower still threshold time
+    if (ent->client->ps.pmove.pm_flags & PMF_DUCKED || level.framenum > ent->move_frame + (2 * framerate) / 10){ // MH: lower still threshold time
 		ent->client->kick_angles[0] = -4;
 	}
 	else{
@@ -5042,7 +5058,7 @@ void weapon_barmachinegun_fire (edict_t *ent)
 		ent->client->kick_angles[0] = -5;
  		fire_bullet (ent, start, forward, damage, kick, 0, 0, MOD_BARMACHINEGUN);
 	}
-	else if(level.framenum<(ent->move_frame+5))
+	else if(level.framenum<(ent->move_frame + framerate / 2))
 	{
 		//snap - less accurate than normal -- damn this is inaccurate, useless really
 		ent->client->kick_angles[0] = -15;

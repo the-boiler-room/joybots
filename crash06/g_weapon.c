@@ -300,7 +300,7 @@ static void fire_lead_ex (edict_t *self, vec3_t start, vec3_t aimdir, int damage
 				int idx = 0;
 				if (self->client)
 				{
-					if (level.framenum > self->client->kpx_last_shot_frame + 4)
+					if (level.framenum > self->client->kpx_last_shot_frame + (4 * framerate) / 10)
 						self->client->kpx_shot_seq = 0;
 					idx = self->client->kpx_shot_seq++ & 7;
 					self->client->kpx_last_shot_frame = level.framenum;
@@ -1116,7 +1116,7 @@ void Grenade_Think (edict_t *ent)
 		G_FreeEdict (ent);
 //		gi.bprintf (PRINT_HIGH, "freed a grenade!\n");   //debug
 	}
-	else if(level.time == ent->armframe)
+	else if(level.framenum >= ent->armframe)
 		Grenade_Explode (ent);
 	else
 		ent->nextthink = level.time + FRAMETIME;
@@ -1217,7 +1217,7 @@ void fire_grenade (edict_t *self, vec3_t start, vec3_t aimdir, int damage, int s
 //	grenade->think = Grenade_Explode;
 	grenade->nextthink = level.time + FRAMETIME;
 	grenade->think = Grenade_Think;
-	grenade->armframe = level.time + timer;
+	grenade->armframe = level.framenum + (int)(timer * (float)framerate + 0.5f);
 // end new code
 
 	grenade->dmg = damage;

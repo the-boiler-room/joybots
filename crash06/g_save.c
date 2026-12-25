@@ -645,12 +645,13 @@ void InitGame (void)
 		sens_check[i]='a'+(rand()%26);
 	sens_check[i]=0;
 
-	// MH: enable kpded2 features (0.6d: added GMF_CLIENTPOV for 1st-person chase + GMF_CLIENTTEAM + GMF_KPX_ANTILAG_SCOPE)
+	// MH: enable kpded2 features (0.6d: added GMF_CLIENTPOV for 1st-person chase + GMF_CLIENTTEAM + GMF_VARIABLE_FPS + GMF_KPX_ANTILAG_SCOPE)
+	framerate = 10;
 	if (kpded2)
 	{
 		cvar_t *sv_feat_cvar = gi.cvar("sv_features", "", 0);
 		int sv_feat = sv_feat_cvar ? (int)sv_feat_cvar->value : 0;
-		int g_feat = GMF_WANT_ALL_DISCONNECTS | GMF_WANT_COUNTRY | GMF_CLIENTPOV | GMF_CLIENTTEAM;
+		int g_feat = GMF_WANT_ALL_DISCONNECTS | GMF_WANT_COUNTRY | GMF_CLIENTPOV | GMF_CLIENTTEAM | GMF_VARIABLE_FPS;
 
 		if (kpx_BeginFireScope && kpx_EndFireScope && (sv_feat & GMF_KPX_ANTILAG_SCOPE))
 		{
@@ -663,12 +664,24 @@ void InitGame (void)
 		}
 
 		gi.cvar_forceset("g_features", va("%d", g_feat));
+
+		if (sv_feat & GMF_VARIABLE_FPS)
+			framerate = (int)gi.cvar("sv_fps", "10", CVAR_LATCH)->value;
 	}
 	else
 	{
 		kpx_BeginFireScope = NULL;
 		kpx_EndFireScope = NULL;
+		if (kpx_active)
+		{
+			cvar_t *sv_fps = gi.cvar("sv_fps", NULL, CVAR_LATCH);
+			if (sv_fps && (int)sv_fps->value >= 10)
+				framerate = (int)sv_fps->value;
+		}
 	}
+	if (framerate < 10)
+		framerate = 10;
+	frametime = 1.0f / (float)framerate;
 
 	JB_InitGame ();
 }
