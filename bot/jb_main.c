@@ -2755,12 +2755,23 @@ void JB_RunFrame(void)
 
         if (level.intermissiontime)
         {
+            b->stuck_ref_time = level.time;
+            VectorCopy(ent->s.origin, b->stuck_ref_pos);
+            VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
             JB_PumpChat(ent, b);
             continue;
         }
 
         if (!JB_MOD_IS_MATCH_LIVE())
         {
+            b->stuck_ref_time = level.time;
+            VectorCopy(ent->s.origin, b->stuck_ref_pos);
+            VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
+            JB_NavResetBoxTrap(b, ent->s.origin);
             ClientThink(ent, &ucmd);
             continue;
         }
@@ -2770,12 +2781,27 @@ void JB_RunFrame(void)
          * Bots that are dead / spectating waiting for next round stay silent & still. */
         if (!ent->playing_ingame || ent->solid == SOLID_NOT)
         {
+            b->stuck_ref_time = level.time;
+            VectorCopy(ent->s.origin, b->stuck_ref_pos);
+            VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
+            JB_NavResetBoxTrap(b, ent->s.origin);
             JB_PumpChat(ent, b);
             ClientThink(ent, &ucmd);
             continue;
         }
-        if (JB_MOD_IS_FREEZE_TIME() || level.roundover)
+        if (JB_MOD_IS_FREEZE_TIME() || level.roundover ||
+            (ent->client->ps.pmove.pm_flags & PMF_NO_PREDICTION))
         {
+            /* Keep stuck timers fresh throughout freeze-time / roundover so tick 1 after hold ends
+             * never inherits elapsed > 3..4s and charges false LINEAR_STALL while sprinting out of spawn! */
+            b->stuck_ref_time = level.time;
+            VectorCopy(ent->s.origin, b->stuck_ref_pos);
+            VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
+            JB_NavResetBoxTrap(b, ent->s.origin);
             if (level.roundover)
                 JB_PumpChat(ent, b);
             ClientThink(ent, &ucmd);
@@ -2830,6 +2856,12 @@ void JB_RunFrame(void)
         if (ent->deadflag)
         {
             JB_ResetHumanMoveLimits(b);
+            b->stuck_ref_time = level.time;
+            VectorCopy(ent->s.origin, b->stuck_ref_pos);
+            VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
+            JB_NavResetBoxTrap(b, ent->s.origin);
             if (level.time >= ent->client->respawn_time + 1.3f)
                 ucmd.buttons = BUTTON_ATTACK;
             JB_PumpChat(ent, b);
@@ -2840,6 +2872,9 @@ void JB_RunFrame(void)
             b->stuck_ref_time = level.time;
             VectorCopy(ent->s.origin, b->stuck_ref_pos);
             VectorCopy(ent->s.origin, b->last_frame_pos);
+            b->stuck_accum = 0.0f;
+            b->stuck_stage = 0;
+            JB_NavResetBoxTrap(b, ent->s.origin);
         }
 #endif
         else

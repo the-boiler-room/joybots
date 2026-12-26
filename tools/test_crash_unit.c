@@ -3142,6 +3142,28 @@ static trace_t trace_explosive_grate(vec3_t start, vec3_t mins, vec3_t maxs, vec
     return tr;
 }
 
+static int g_test_glass_trace_calls = 0;
+static qboolean g_test_glass_blocks = true;
+
+static trace_t trace_counting_world_glass(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *passent, int mask)
+{
+    trace_t tr;
+    (void)start; (void)mins; (void)maxs; (void)passent;
+    memset(&tr, 0, sizeof(tr));
+    g_test_glass_trace_calls++;
+    if ((mask & MASK_SHOT) == MASK_SHOT && g_test_glass_blocks)
+    {
+        tr.fraction = 0.5f;
+        tr.contents = CONTENTS_WINDOW;
+        tr.ent = g_test_world; /* takedamage == DAMAGE_NO */
+        VectorCopy(start, tr.endpos);
+        return tr;
+    }
+    tr.fraction = 1.0f;
+    VectorCopy(end, tr.endpos);
+    return tr;
+}
+
 static trace_t trace_wall_blocks_los(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *passent, int mask)
 {
     trace_t tr;
@@ -6239,12 +6261,95 @@ int main(void)
         printf("  43 Crash clip=30 & 2-site planted-bomb fairness (site sweep -> beep discovery -> defuse): OK!\n");
     }
 
+    /* =========================================================================
+     * TEST 44: Phase 2C — Cover-Hold Stuck Reset & 40 Hz Cached World-Glass Traces
+     * ========================================================================= */
+    printf("\n=== TEST 44: Phase 2C — Cover-Hold Stuck Reset & Cached World-Glass Traces ===\n");
+    {
+        edict_t *b_ent, *e_ent;
+        usercmd_t ucmd44;
+        int c1, c2, c3, c4;
+
+        reset_world(BOMB_MAP);
+        level.time = 400.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e_ent = setup_player(1, 2, false, CRASH_NORMAL, 320.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = e_ent;
+        jb_bots[0].enemy_first_seen = level.time - 1.0f;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+
+        /* 44A: Low-cover crouch-fire hold (cr_low_cover_state == 1) resets stale stuck timers cleanly */
+        jb_bots[0].cr_low_cover_state = 1;
+        jb_bots[0].stuck_ref_time = level.time - 3.5f;
+        jb_bots[0].stuck_accum = 0.25f;
+        jb_bots[0].stuck_stage = 1;
+        memset(&ucmd44, 0, sizeof(ucmd44));
+        ucmd44.forwardmove = 320;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd44);
+        assert(ucmd44.forwardmove == 0 && ucmd44.upmove == -400);
+        assert(jb_bots[0].stuck_ref_time == level.time && jb_bots[0].stuck_accum == 0.0f && jb_bots[0].stuck_stage == 0);
+
+        /* 44B: Arrived cover_duck hold EVEN when enemy_lost_time > 0 resets stuck timers & stays crouched */
+        jb_bots[0].cr_low_cover_state = 0;
+        jb_bots[0].enemy_lost_time = 0.25f;
+        VectorCopy(b_ent->s.origin, jb_bots[0].cover_duck_pos);
+        jb_bots[0].cover_duck_until = level.time + 0.90f;
+        jb_bots[0].stuck_ref_time = level.time - 2.5f;
+        jb_bots[0].stuck_accum = 0.20f;
+        jb_bots[0].stuck_stage = 1;
+        memset(&ucmd44, 0, sizeof(ucmd44));
+        ucmd44.forwardmove = 320;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd44);
+        assert(ucmd44.forwardmove == 0 && ucmd44.sidemove == 0 && ucmd44.upmove == -400);
+        assert(jb_bots[0].stuck_ref_time == level.time && jb_bots[0].stuck_accum == 0.0f && jb_bots[0].stuck_stage == 0);
+
+        /* 44C: JB_CombatShotBlockedByWorldGlassCached reuses 0.08s pair cache at 40 Hz (0 extra traces!)
+         * and immediately invalidates when enemy moves > 16u or ducks! */
+        level.time += 0.20f; /* Expire pair cache from Test 44A before swapping mock trace hook */
+        g_test_world->takedamage = DAMAGE_NO;
+        g_test_glass_blocks = true;
+        g_test_glass_trace_calls = 0;
+        mock_trace_hook = trace_counting_world_glass;
+        jb_bots[0].glass_cache_enemy = NULL;
+        jb_bots[0].glass_cache_time = 0.0f;
+
+        assert(JB_CombatShotBlockedByWorldGlassCached(b_ent, &jb_bots[0], e_ent) == true);
+        c1 = g_test_glass_trace_calls;
+        assert(c1 > 0);
+        /* Next 40 Hz tick (dt=0.025s < 0.08s) with same positions -> pair cache hit, ZERO traces! */
+        level.time += 0.025f;
+        assert(JB_CombatShotBlockedByWorldGlassCached(b_ent, &jb_bots[0], e_ent) == true);
+        c2 = g_test_glass_trace_calls;
+        assert(c2 == c1);
+        /* Enemy steps > 16u on next 40 Hz tick -> cache invalidates immediately and re-traces! */
+        level.time += 0.025f;
+        e_ent->s.origin[1] += 24.0f;
+        g_test_glass_blocks = false;
+        assert(JB_CombatShotBlockedByWorldGlassCached(b_ent, &jb_bots[0], e_ent) == false);
+        c3 = g_test_glass_trace_calls;
+        assert(c3 > c2);
+        /* Enemy ducks at same spot on next 40 Hz tick -> cache invalidates immediately and re-traces! */
+        level.time += 0.025f;
+        e_ent->client->ps.pmove.pm_flags |= PMF_DUCKED;
+        g_test_glass_blocks = true;
+        assert(JB_CombatShotBlockedByWorldGlassCached(b_ent, &jb_bots[0], e_ent) == true);
+        c4 = g_test_glass_trace_calls;
+        assert(c4 > c3);
+
+        mock_trace_hook = NULL;
+        printf("  44 Phase 2C cover-hold stuck resets (vis+lost LOS) & 40 Hz cached glass traces (c1=%d c2=%d c3=%d c4=%d): OK!\n",
+               c1, c2, c3, c4);
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 43 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 44 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

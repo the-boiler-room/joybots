@@ -5595,8 +5595,38 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
         JB_NavResetBoxTrap(b, bot_ent->s.origin);
         JB_NavResetMacroLoop(b, bot_ent->s.origin);
     }
+    /* Intentional Crash tactical combat cover hold (already settled behind cover corner or waist-high barrier):
+     * Skip JB_NavSteer on hold ticks so enemy_lost_time > 0 behind cover NEVER leaks 1-frame LINEAR_STALL! */
+    else if (JB_MOD_IS_CRASH() && b->enemy && !nav_overridden && bot_ent->groundentity &&
+             bot_ent->waterlevel == 0 && !b->water_escape_active &&
+             b->escape_until <= level.time && b->stuck_accum <= 0.30f &&
+             !(bot_ent->client->pers.weapon && bot_ent->client->pers.weapon->pickup_name &&
+               (!Q_stricmp(bot_ent->client->pers.weapon->pickup_name, "grenade") ||
+                !Q_stricmp(bot_ent->client->pers.weapon->pickup_name, "molotov"))) &&
+             ((level.time < b->cover_duck_until && VectorDistance(bot_ent->s.origin, b->cover_duck_pos) <= 24.0f) ||
+              level.time < b->cr_cover_duck_hold_until))
+    {
+        defender_holding = true;
+        ucmd->forwardmove = 0;
+        ucmd->sidemove = 0;
+        ucmd->upmove = JB_MOD_IS_CRASH() ? -400 : -200;
+        b->stuck_ref_time = level.time;
+        VectorCopy(bot_ent->s.origin, b->stuck_ref_pos);
+        b->stuck_accum = 0.0f;
+        b->stuck_stage = 0;
+        JB_NavResetBoxTrap(b, bot_ent->s.origin);
+    }
     else
     {
+        if (!b->enemy)
+        {
+            b->cr_cover_duck_hold_until = 0.0f;
+            if (!JB_MOD_IS_CRASH() ||
+                (bot_ent->client->weaponstate != WEAPON_RELOADING &&
+                 bot_ent->client->weaponstate != WEAPON_RELOAD_CYCLE &&
+                 bot_ent->client->weaponstate != WEAPON_RELOADING_SPISTOL))
+                b->cover_duck_until = 0.0f;
+        }
         if (b->goal_type == JB_GOAL_BM_DEFEND_SAFE)
             b->explore_lock_until = 0.0f;
         if (b->goal_type != JB_GOAL_BM_ANCHOR &&

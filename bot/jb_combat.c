@@ -227,19 +227,87 @@ qboolean JB_CombatShotBlockedByWorldGlass(const edict_t *self, const edict_t *en
     return hit_unbreakable_glass;
 }
 
+#define JB_GLASS_CACHE_SLOTS 64
+#define JB_GLASS_CACHE_WAYS  4
+
+typedef struct {
+    edict_t *base;
+    edict_t *enemy;
+    float    time;
+    vec3_t   self_pos;
+    vec3_t   enemy_pos;
+    byte     enemy_duck;
+    byte     blocked;
+} jb_glass_pair_cache_t;
+
+static jb_glass_pair_cache_t jb_glass_pair_cache[JB_GLASS_CACHE_SLOTS][JB_GLASS_CACHE_WAYS];
+
+static void jb_combat_reset_stuck_hold(edict_t *bot_ent, jb_bot_t *b)
+{
+    if (!bot_ent || !b)
+        return;
+    VectorCopy(bot_ent->s.origin, b->stuck_ref_pos);
+    b->stuck_ref_time = level.time;
+    b->stuck_accum = 0.0f;
+    b->stuck_stage = 0;
+    JB_NavResetBoxTrap(b, bot_ent->s.origin);
+}
+
 qboolean JB_CombatShotBlockedByWorldGlassCached(const edict_t *self, jb_bot_t *b, const edict_t *enemy)
 {
     qboolean blocked;
+    int sslot, eslot;
+    byte educk;
+
     if (!self || !enemy)
         return false;
     if (b && b->glass_cache_enemy == enemy && b->glass_cache_time == level.time)
         return b->glass_cache_blocked;
+
+    educk = (enemy->client && (enemy->client->ps.pmove.pm_flags & PMF_DUCKED)) ? 1 : 0;
+    sslot = jb_client_slot(self);
+    eslot = jb_client_slot(enemy);
+    if (sslot >= 0 && sslot < JB_GLASS_CACHE_SLOTS && eslot >= 0)
+    {
+        jb_glass_pair_cache_t *c = &jb_glass_pair_cache[sslot][eslot & (JB_GLASS_CACHE_WAYS - 1)];
+        if (c->base == g_edicts && c->enemy == enemy &&
+            level.time >= c->time && (level.time - c->time) < 0.08f &&
+            c->enemy_duck == educk)
+        {
+            vec3_t ds, de;
+            VectorSubtract(self->s.origin, c->self_pos, ds);
+            VectorSubtract(enemy->s.origin, c->enemy_pos, de);
+            if (DotProduct(ds, ds) <= 256.0f && DotProduct(de, de) <= 256.0f)
+            {
+                blocked = c->blocked ? true : false;
+                if (b)
+                {
+                    b->glass_cache_enemy = (edict_t *)enemy;
+                    b->glass_cache_time = level.time;
+                    b->glass_cache_blocked = blocked;
+                }
+                return blocked;
+            }
+        }
+    }
+
     blocked = JB_CombatShotBlockedByWorldGlass(self, enemy);
     if (b)
     {
         b->glass_cache_enemy = (edict_t *)enemy;
         b->glass_cache_time = level.time;
         b->glass_cache_blocked = blocked;
+    }
+    if (sslot >= 0 && sslot < JB_GLASS_CACHE_SLOTS && eslot >= 0)
+    {
+        jb_glass_pair_cache_t *c = &jb_glass_pair_cache[sslot][eslot & (JB_GLASS_CACHE_WAYS - 1)];
+        c->base = g_edicts;
+        c->enemy = (edict_t *)enemy;
+        c->time = level.time;
+        VectorCopy(self->s.origin, c->self_pos);
+        VectorCopy(enemy->s.origin, c->enemy_pos);
+        c->enemy_duck = educk;
+        c->blocked = blocked ? 1 : 0;
     }
     return blocked;
 }
@@ -455,27 +523,33 @@ void JB_CombatUpdateTarget(edict_t *bot_ent, jb_bot_t *b, float dt)
                 {
                     float att = 1.0f - (dist / max_hear_d);
                     float wall_mult = 1.0f;
-                    float eff_loud, mask_thr;
+                    float occ_mult = is_loud_gun ? 0.58f : 0.42f;
+                    float raw_loud = src_loud * att * listen_sens;
+                    float eff_loud, mask_thr = b->local_noise_level * 0.85f + 0.16f;
 
-                    if (!gi.inPVS(bot_ent->s.origin, cand->s.origin))
+                    /* Skip MASK_OPAQUE wall trace when already below threshold unoccluded OR
+                     * already above threshold even when occluded (identical acoustics, fewer 40 Hz traces)! */
+                    if (raw_loud > mask_thr)
                     {
-                        wall_mult = is_loud_gun ? 0.50f : 0.0f;
-                    }
-                    else if (gi.trace)
-                    {
-                        vec3_t a_eye, c_eye;
-                        trace_t atr;
-                        VectorCopy(bot_ent->s.origin, a_eye);
-                        a_eye[2] += (bot_ent->viewheight > 4) ? (float)bot_ent->viewheight : 18.0f;
-                        VectorCopy(cand->s.origin, c_eye);
-                        c_eye[2] += 14.0f;
-                        atr = gi.trace(a_eye, vec3_origin, vec3_origin, c_eye, bot_ent, MASK_OPAQUE);
-                        if (atr.fraction < 0.98f && atr.ent != cand)
-                            wall_mult = is_loud_gun ? 0.58f : 0.42f;
+                        if (!gi.inPVS(bot_ent->s.origin, cand->s.origin))
+                        {
+                            wall_mult = is_loud_gun ? 0.50f : 0.0f;
+                        }
+                        else if (raw_loud * occ_mult <= mask_thr && gi.trace)
+                        {
+                            vec3_t a_eye, c_eye;
+                            trace_t atr;
+                            VectorCopy(bot_ent->s.origin, a_eye);
+                            a_eye[2] += (bot_ent->viewheight > 4) ? (float)bot_ent->viewheight : 18.0f;
+                            VectorCopy(cand->s.origin, c_eye);
+                            c_eye[2] += 14.0f;
+                            atr = gi.trace(a_eye, vec3_origin, vec3_origin, c_eye, bot_ent, MASK_OPAQUE);
+                            if (atr.fraction < 0.98f && atr.ent != cand)
+                                wall_mult = occ_mult;
+                        }
                     }
 
-                    eff_loud = src_loud * att * wall_mult * listen_sens;
-                    mask_thr = b->local_noise_level * 0.85f + 0.16f;
+                    eff_loud = raw_loud * wall_mult;
                     if (eff_loud > mask_thr)
                     {
                         heard_now = true;
@@ -535,7 +609,7 @@ void JB_CombatUpdateTarget(edict_t *bot_ent, jb_bot_t *b, float dt)
         if (cand == b->enemy)
             saw_current = true;
 
-        glass_blocked = JB_CombatShotBlockedByWorldGlass(bot_ent, cand);
+        glass_blocked = JB_CombatShotBlockedByWorldGlassCached(bot_ent, b, cand);
         sc = 1200.0f - dist;
         if (glass_blocked)
         {
@@ -1727,12 +1801,14 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                 {
                     ucmd->upmove = -400;
                     ducking_behind_cover = true;
+                    jb_combat_reset_stuck_hold(bot_ent, b);
                 }
                 else if (hurt_or_low && level.time >= b->cr_cover_peek_until)
                 {
                     b->cr_cover_duck_hold_until = level.time + 0.75f + random() * 0.45f;
                     ucmd->upmove = -400;
                     ducking_behind_cover = true;
+                    jb_combat_reset_stuck_hold(bot_ent, b);
                 }
                 else if (level.time >= b->cr_cover_peek_until)
                 {
@@ -1756,6 +1832,7 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
             ucmd->upmove = -400;
             ucmd->forwardmove = 0;
             ucmd->sidemove = 0;
+            jb_combat_reset_stuck_hold(bot_ent, b);
         }
 
         if (!ducking_behind_cover && dyaw < yaw_tol && dpitch < pitch_tol)
@@ -2031,8 +2108,59 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
         return;
     }
 
-    if (!b->enemy || b->enemy_lost_time > 0.0f)
+    if (!b->enemy)
         return;
+
+    /* Finish/hold an active tactical cover duck even if LOS just broke behind the cover corner! */
+    if (b->enemy_lost_time > 0.0f)
+    {
+        if (!is_cr_throw && bot_ent->groundentity && b->enemy_lost_time < 1.5f &&
+            b->escape_until <= level.time && b->stuck_accum <= 0.30f &&
+            bot_ent->waterlevel == 0 && !b->water_escape_active)
+        {
+            if (level.time < b->cover_duck_until)
+            {
+                vec3_t to_cov, fwd, right;
+                float cov_d;
+                b->human_urgent_evade = true;
+                VectorSubtract(b->cover_duck_pos, bot_ent->s.origin, to_cov);
+                to_cov[2] = 0.0f;
+                cov_d = VectorLength(to_cov);
+                if (cov_d > 20.0f)
+                {
+                    VectorNormalize(to_cov);
+                    AngleVectors(b->cur_angles, fwd, right, NULL);
+                    fwd[2] = 0.0f; VectorNormalize(fwd);
+                    right[2] = 0.0f; VectorNormalize(right);
+                    ucmd->forwardmove = (short)(DotProduct(to_cov, fwd) * 340.0f);
+                    ucmd->sidemove = (short)(DotProduct(to_cov, right) * 340.0f);
+#ifdef JB_MOD_CRASH
+                    if (cov_d < 52.0f)
+                        ucmd->upmove = -400;
+#endif
+                }
+                else
+                {
+#ifdef JB_MOD_CRASH
+                    ucmd->forwardmove = 0;
+                    ucmd->sidemove = 0;
+                    ucmd->upmove = -400;
+                    jb_combat_reset_stuck_hold(bot_ent, b);
+#endif
+                }
+            }
+#ifdef JB_MOD_CRASH
+            else if (level.time < b->cr_cover_duck_hold_until)
+            {
+                ucmd->forwardmove = 0;
+                ucmd->sidemove = 0;
+                ucmd->upmove = -400;
+                jb_combat_reset_stuck_hold(bot_ent, b);
+            }
+#endif
+        }
+        return;
+    }
 
     /* Enemy only visible through unbreakable worldspawn glass -> keep full A* nav movement around glass! */
     if (JB_CombatShotBlockedByWorldGlassCached(bot_ent, b, b->enemy))
@@ -2051,6 +2179,7 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
     {
         if (ucmd->upmove > 0)
             ucmd->upmove = 0;
+        jb_combat_reset_stuck_hold(bot_ent, b);
         return;
     }
 #endif
@@ -2099,6 +2228,7 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
                 ucmd->forwardmove = 0;
                 ucmd->sidemove = 0;
                 ucmd->upmove = -400;
+                jb_combat_reset_stuck_hold(bot_ent, b);
                 return;
             }
             if (level.time >= b->cover_duck_until)
@@ -2144,6 +2274,7 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
             ucmd->forwardmove = 0;
             ucmd->sidemove = 0;
             ucmd->upmove = -400;
+            jb_combat_reset_stuck_hold(bot_ent, b);
             return;
         }
 #endif
@@ -2156,6 +2287,7 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
         ucmd->forwardmove = 0;
         ucmd->sidemove = (short)(ucmd->sidemove * 0.25f);
         ucmd->upmove = -400;
+        jb_combat_reset_stuck_hold(bot_ent, b);
         return;
     }
 
