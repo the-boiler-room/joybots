@@ -13924,7 +13924,10 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
 
         if (b->box_hist_count == 0 || jb_dist3d(ent->s.origin, b->box_last_pos) > 320.0f)
         {
-            JB_NavResetBoxTrap(b, ent->s.origin);
+            if (b->box_hist_count > 0)
+                JB_NavResetBoxTrap(b, ent->s.origin);
+            else
+                VectorCopy(ent->s.origin, b->box_last_pos);
             b->box_hist_x[0] = ent->s.origin[0];
             b->box_hist_y[0] = ent->s.origin[1];
             b->box_hist_z[0] = ent->s.origin[2];
