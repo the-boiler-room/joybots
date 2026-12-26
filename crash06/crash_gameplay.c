@@ -303,11 +303,14 @@ void KPX_CrashBal_BetweenRounds (void)
 					ent->client->pers.netname, team_names[list[i].team]);
 		if (!list[i].is_bot)
 		{
-			char pkt[128];
-			Com_sprintf (pkt, sizeof(pkt), "\x7fp autobal %d %s\n", list[i].team, team_names[list[i].team]);
-			gi.WriteByte (svc_stufftext);
-			gi.WriteString (pkt);
-			gi.unicast (ent, true);
+			if (ent->client->pers.kpx_client)
+			{
+				char pkt[128];
+				Com_sprintf (pkt, sizeof(pkt), "\x7fp autobal %d %s\n", list[i].team, team_names[list[i].team]);
+				gi.WriteByte (svc_stufftext);
+				gi.WriteString (pkt);
+				gi.unicast (ent, true);
+			}
 			gi.centerprintf (ent, "Auto-balanced to %s\n", team_names[list[i].team]);
 		}
 	}

@@ -1064,7 +1064,43 @@ typedef struct {
     qboolean        pending_chat_is_gg;
     char            pending_chat_msg[JB_MAX_TAUNT_LEN];
     int             last_taunt_idx[JB_T_COUNT];
+    int             last_directed_kill_idx;
+    int             last_directed_death_idx;
+    int             last_rival_idx;
     byte            killed_by_count[MAX_CLIENTS];
+
+    /* Phase 2B: Per-tick world-glass cache, fair hurt cue, low-HP retreat,
+     *           cruising saccades, Crash sniper shoot-and-scoot & 5 Hz sitrep cache */
+    edict_t         *glass_cache_enemy;
+    float           glass_cache_time;
+    qboolean        glass_cache_blocked;
+
+    float           hurt_react_until;
+    vec3_t          hurt_cue_dir;
+    qboolean        hurt_cue_active;
+    float           recent_dmg_dealt[MAX_CLIENTS];
+    float           recent_dmg_time[MAX_CLIENTS];
+
+    float           retreat_until;
+    float           retreat_cooldown;
+    vec3_t          retreat_pos;
+
+    float           next_cruise_saccade_time;
+    float           cruise_saccade_until;
+    float           cruise_saccade_yaw;
+    float           cruise_saccade_pitch;
+
+    float           cr_sniper_scoot_until;
+    int             cr_sniper_prev_clip;
+    float           cr_vip_zone_cache_time;
+    int             cr_vip_zone_cache_node;
+    int             cr_vip_zone_cache_idx;
+    float           cr_bomb_site_checked_time[JB_MAX_CR_SITES];
+
+    qboolean        cr_sr_valid;
+    float           cr_sr_time;
+    unsigned int    cr_sr_gen;
+    jb_crash_sitrep_t cr_sr_cache;
 
     /* Test / Debug sandbox puppet overrides (admin/listen/cheats only) */
     int             test_pace_mode;
@@ -1180,6 +1216,15 @@ static __inline qboolean JB_IsExplorePacifist(void)
     return (jb_explore_pacifist && jb_explore_pacifist->value != 0.0f) ? true : false;
 }
 
+static __inline qboolean JB_InPHS(const vec3_t p1, const vec3_t p2)
+{
+    if (gi.inPHS)
+        return gi.inPHS((vec_t *)p1, (vec_t *)p2);
+    if (gi.inPVS)
+        return gi.inPVS((vec_t *)p1, (vec_t *)p2);
+    return true;
+}
+
 extern jb_persona_t         jb_personas[JB_MAX_PERSONAS];
 extern int                  jb_num_personas;
 extern jb_persona_t         jb_generic_persona;
@@ -1233,6 +1278,9 @@ void        JB_CrashUpdateRadioEmit(edict_t *bot_ent, jb_bot_t *b, const jb_cras
 void        JB_CrashNoteVipHurt(edict_t *vip, edict_t *attacker);
 void        JB_CrashNoteVipSeen(const edict_t *spotter, const edict_t *vip);
 qboolean    JB_CrashGetVipIntel(vec3_t out_pos, float *age_out);
+unsigned int JB_CrashGetSitrepGen(void);
+qboolean    JB_CrashIsBombPosKnownToTeam(int team);
+void        JB_CrashUpdateBombDiscovery(edict_t *bot_ent, const jb_crash_sitrep_t *sr);
 void        JB_CrashGetStats(int *plants, int *defuses, int *vip_escapes, int *radio_sent, int *radio_obeyed);
 void        JB_ClearFlankState(jb_bot_t *b);
 qboolean    JB_TryAssignFlankDuo(edict_t *bot_ent, jb_bot_t *b, const vec3_t primary_target, float duration);
@@ -1291,6 +1339,7 @@ void        JB_InitGenericProfile(jb_persona_t *out, char *name_out, size_t name
 void        JB_QueueTaunt(edict_t *bot_ent, int category, float chance_mult);
 void        JB_QueueTauntEx(edict_t *bot_ent, int category, unsigned short event_conds, float chance_mult);
 void        JB_QueueRivalTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, float chance_mult);
+void        JB_QueueRivalTauntEx(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, unsigned short event_conds, float chance_mult);
 void        JB_QueueDirectedTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, unsigned short event_conds, float chance_mult);
 void        JB_QueueGreetingReply(edict_t *bot_ent, float delay_sec);
 void        JB_ResetChatTimers(void);
@@ -1397,6 +1446,7 @@ qboolean    JB_BotShouldStealthHoldFire(const edict_t *bot_ent, const jb_bot_t *
                                         const edict_t *enemy, float enemy_dist);
 void        JB_CombatUpdateTarget(edict_t *bot_ent, jb_bot_t *b, float dt);
 qboolean    JB_CombatShotBlockedByWorldGlass(const edict_t *self, const edict_t *enemy);
+qboolean    JB_CombatShotBlockedByWorldGlassCached(const edict_t *self, jb_bot_t *b, const edict_t *enemy);
 void        JB_CombatSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist);
 void        JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd);
 void        JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd);

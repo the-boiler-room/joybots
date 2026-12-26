@@ -55,6 +55,8 @@ jb_player_track_t jb_player_track[MAX_CLIENTS];
 static qboolean jb_debug_hud[MAX_CLIENTS];
 static float    jb_debug_hud_next[MAX_CLIENTS];
 static qboolean jb_kpx_synced[MAX_CLIENTS];
+static float    jb_sound_last_time[MAX_CLIENTS + 1];
+static float    jb_sound_last_loud[MAX_CLIENTS + 1];
 
 static int jb_generic_seed = 1;
 static qboolean jb_inited = false;
@@ -100,13 +102,13 @@ qboolean JB_BehavEnabled(unsigned int flag)
 
 static qboolean jb_is_kpx_client(const edict_t *ent)
 {
-    const char *ver;
     if (!ent || !ent->inuse || !ent->client || JB_IsBot(ent))
         return false;
-    ver = Info_ValueForKey(ent->client->pers.userinfo, "ver");
-    if (ver && (strstr(ver, "kpx") || strstr(ver, "KPX")))
-        return true;
-    return false;
+#ifdef JB_MOD_CRASH
+    return ent->client->pers.kpx_client ? true : false;
+#else
+    return ent->client->kpx_client ? true : false;
+#endif
 }
 
 static qboolean jb_can_use_debug_sandbox(edict_t *ent)
@@ -505,6 +507,10 @@ void JB_LevelInit(const char *mapname)
     memset(jb_player_track, 0, sizeof(jb_player_track));
     memset(jb_kpx_synced, 0, sizeof(jb_kpx_synced));
     memset(jb_debug_hud_next, 0, sizeof(jb_debug_hud_next));
+    memset(jb_sound_last_time, 0, sizeof(jb_sound_last_time));
+    memset(jb_sound_last_loud, 0, sizeof(jb_sound_last_loud));
+    memset(jb_nav.safe_raider, 0, sizeof(jb_nav.safe_raider));
+    memset(jb_nav.safe_raid_time, 0, sizeof(jb_nav.safe_raid_time));
     jb_gg_sent_this_map = false;
     jb_global_greet_cooldown_until = 0.0f;
     JB_ResetChatTimers();
@@ -694,6 +700,13 @@ edict_t *JB_SpawnBot(const char *name_or_generic, int team, float skill_mult, qb
         int tc;
         for (tc = 0; tc < JB_T_COUNT; tc++)
             b->last_taunt_idx[tc] = -1;
+        b->last_directed_kill_idx = -1;
+        b->last_directed_death_idx = -1;
+        b->last_rival_idx = -1;
+        b->cr_target_site = -1;
+        b->cr_vip_zone_cache_node = -1;
+        b->cr_vip_zone_cache_idx = -1;
+        b->glass_cache_time = -1.0f;
     }
 
     ent->jb_is_bot = true;
@@ -993,6 +1006,44 @@ qboolean JB_SetBotTeam(const char *botname, int team)
             Info_SetValueForKey(e->client->pers.userinfo, "skin", (char *)skin);
             ClientUserinfoChanged(e, e->client->pers.userinfo);
             strcpy(e->client->pers.netname, b->bot_netname);
+
+            /* Clear hostile/objective/flank state on Crash team switch so autobalance leaves zero stale targets! */
+            b->enemy = NULL;
+            b->last_attacker = NULL;
+            b->last_seen_enemy = NULL;
+            b->enemy_lost_time = 0.0f;
+            b->hurt_cue_active = false;
+            b->retreat_until = 0.0f;
+            b->path_len = 0;
+            b->path_idx = 0;
+            b->goal_start_time = 0.0f;
+            b->goal_lock_until = 0.0f;
+            b->next_goal_time = 0.0f;
+            b->anchor_hold_until = 0.0f;
+            b->kill_linger_until = 0.0f;
+            b->activate_target = NULL;
+            b->activate_until = 0.0f;
+            b->opening_door_target = NULL;
+            b->opening_door_until = 0.0f;
+            b->breakable_target = NULL;
+            b->breakable_until = 0.0f;
+            b->denial_target = NULL;
+            b->denial_until = 0.0f;
+            b->cr_target_site = -1;
+            b->cr_planting = false;
+            b->cr_defusing = false;
+            b->cr_unlock_until = 0.0f;
+            b->cr_hold_callout_until = 0.0f;
+            b->cr_sr_valid = false;
+            b->glass_cache_time = -1.0f;
+            JB_ClearFlankState(b);
+            JB_NavResetWaterState(b);
+            VectorCopy(e->s.angles, b->cur_angles);
+            VectorCopy(e->s.angles, b->ideal_angles);
+            VectorCopy(e->s.origin, b->stuck_ref_pos);
+            VectorCopy(e->s.origin, b->last_frame_pos);
+            b->stuck_ref_time = level.time;
+            jb_trails[i].last_node = -1;
 #else
             if (level.modeset == PUBLIC || level.modeset == MATCH)
             {
@@ -1276,18 +1327,41 @@ void JB_OnHumanChat(edict_t *speaker, const char *msg)
 }
 
 /* =========================================================================
- * Volume-Masked Acoustic Event Propagation
+ * Volume-Masked Acoustic Event Propagation (Rate-Limited + PHS-Gated)
  * ========================================================================= */
 void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
 {
-    int i, mc;
+    int i, mc, src_slot;
     float max_range;
     if (!pos || loudness <= 0.02f || !g_edicts)
         return;
     if (!JB_BehavEnabled(JB_BEHAV_HEARING))
         return;
 
-    max_range = 360.0f + loudness * 720.0f;
+    /* Per-source debounce (0.14s) prevents per-bullet HMG/Tommy gi.trace storms at 40 Hz! */
+    src_slot = MAX_CLIENTS;
+    if (source_ent && g_edicts)
+    {
+        int sl = (int)(source_ent - g_edicts - 1);
+        if (sl >= 0 && sl < MAX_CLIENTS)
+            src_slot = sl;
+    }
+    if (jb_sound_last_time[src_slot] > level.time)
+        jb_sound_last_time[src_slot] = 0.0f;
+    if (jb_sound_last_time[src_slot] > 0.0f &&
+        (level.time - jb_sound_last_time[src_slot]) < 0.14f &&
+        loudness <= jb_sound_last_loud[src_slot] + 0.15f)
+        return;
+    jb_sound_last_time[src_slot] = level.time;
+    jb_sound_last_loud[src_slot] = loudness;
+
+    /* Strict range caps: silenced/melee cues (<= 0.25) stay strictly <= 180u */
+    if (loudness <= 0.16f)
+        max_range = 140.0f;
+    else if (loudness <= 0.26f)
+        max_range = 180.0f;
+    else
+        max_range = 320.0f + loudness * 680.0f;
     mc = jb_max_clients_clamped();
 
     for (i = 0; i < mc; i++)
@@ -1305,12 +1379,19 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
         if (d > max_range)
             continue;
 
-        /* Require PVS for softer non-gunfire sounds (pickups/footsteps), and attenuate gunfire behind walls! */
-        if (loudness < 0.75f && !gi.inPVS(e->s.origin, pos))
+        /* Mandatory PHS pre-check (O(1) bitset, 0 traces!) before ANY wall-occlusion trace */
+        if (!JB_InPHS(e->s.origin, pos))
+            continue;
+        if (loudness < 0.65f && !gi.inPVS(e->s.origin, pos) && d > max_range * 0.65f)
             continue;
 
         atten = 1.0f - (d / max_range);
         sig = loudness * atten;
+
+        /* Skip trace when unoccluded signal is already too weak to raise noise floor or alert bot */
+        if (loudness < 0.65f && sig <= b->local_noise_level * 0.55f + 0.16f)
+            continue;
+
         {
             vec3_t eye_e, src_p;
             trace_t str;
@@ -1318,7 +1399,7 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
             VectorCopy(pos, src_p); src_p[2] += 20.0f;
             str = gi.trace(eye_e, vec3_origin, vec3_origin, src_p, e, MASK_OPAQUE);
             if (str.fraction < 0.94f)
-                sig *= 0.42f; /* Solid walls dampen cross-map shots so cruising gaze stays calm! */
+                sig *= (loudness <= 0.30f) ? 0.20f : 0.42f;
         }
 
         /* All nearby loud combat sounds (friend or foe!) raise the bot's local acoustic floor */
@@ -1357,31 +1438,48 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
 
 void JB_OnGunSound(edict_t *shooter, vec3_t pos)
 {
+    float loud = 0.90f;
     if (!shooter || !shooter->client)
         return;
-    JB_OnSoundEvent(shooter, pos, 0.90f);
+    if (shooter->client->pers.weapon && shooter->client->pers.weapon->pickup_name)
+    {
+        const char *wn = shooter->client->pers.weapon->pickup_name;
+        if (!Q_stricmp(wn, "SPistol"))
+            loud = 0.22f;
+        else if (!Q_stricmp(wn, "Pipe") || !Q_stricmp(wn, "Crowbar"))
+            loud = 0.15f;
+    }
+    JB_OnSoundEvent(shooter, pos, loud);
 }
 
 /* =========================================================================
- * Combat & Bagman Event Hooks (Post-Damage Cover Duck + Context Taunts + Voice)
+ * Combat & Bagman Event Hooks (Hazard-Safe Cover Duck + Fair Hurt Cue + Taunts)
  * ========================================================================= */
-static qboolean jb_probe_cover_duck(edict_t *bot_ent, edict_t *attacker, vec3_t out_pos)
+static qboolean jb_probe_cover_duck(edict_t *bot_ent, jb_bot_t *b, const vec3_t threat_dir,
+                                    const edict_t *vis_attacker, vec3_t out_pos)
 {
     static const float ang_offs[5] = { 90.0f, -90.0f, 135.0f, -135.0f, 180.0f };
-    vec3_t to_att, att_eye, mins, maxs;
+    vec3_t threat_eye, mins, maxs;
     float base_yaw;
     int i;
 
-    if (!bot_ent || !attacker)
+    if (!bot_ent || !threat_dir)
         return false;
-    VectorSubtract(attacker->s.origin, bot_ent->s.origin, to_att);
-    to_att[2] = 0.0f;
-    if (VectorLength(to_att) < 48.0f)
+    if (threat_dir[0] * threat_dir[0] + threat_dir[1] * threat_dir[1] < 0.01f)
         return false;
-    base_yaw = (float)(atan2(to_att[1], to_att[0]) * (180.0 / M_PI));
+    base_yaw = (float)(atan2(threat_dir[1], threat_dir[0]) * (180.0 / M_PI));
 
-    VectorCopy(attacker->s.origin, att_eye);
-    att_eye[2] += 22.0f;
+    if (vis_attacker)
+    {
+        VectorCopy(vis_attacker->s.origin, threat_eye);
+        threat_eye[2] += 22.0f;
+    }
+    else
+    {
+        /* Unseen attacker: check cover against a 360u point along the incoming shot vector (ZERO live GPS!) */
+        VectorMA(bot_ent->s.origin, 360.0f, (vec_t *)threat_dir, threat_eye);
+        threat_eye[2] = bot_ent->s.origin[2] + 22.0f;
+    }
     VectorSet(mins, -15.0f, -15.0f, -20.0f);
     VectorSet(maxs, 15.0f, 15.0f, 28.0f);
 
@@ -1389,16 +1487,22 @@ static qboolean jb_probe_cover_duck(edict_t *bot_ent, edict_t *attacker, vec3_t 
     {
         float rad = (base_yaw + ang_offs[i]) * (float)(M_PI / 180.0);
         vec3_t cand, cand_eye;
-        trace_t move_tr, los_tr;
+        trace_t move_tr;
 
         cand[0] = bot_ent->s.origin[0] + (float)cos(rad) * 84.0f;
         cand[1] = bot_ent->s.origin[1] + (float)sin(rad) * 84.0f;
         cand[2] = bot_ent->s.origin[2];
 
         move_tr = gi.trace(bot_ent->s.origin, mins, maxs, cand, bot_ent, MASK_PLAYERSOLID);
-        if (move_tr.fraction < 0.55f)
+        if (move_tr.fraction < 0.55f || move_tr.startsolid)
             continue;
         VectorCopy(move_tr.endpos, cand);
+
+        /* Never duck into lethal drops, trigger_hurt, lava, or active Molotov/Flamethrower fires! */
+        if (JB_NavPointDropHazardous(bot_ent, cand))
+            continue;
+        if (!JB_ShouldBraveFire(bot_ent, b) && JB_NavPointNearFire(cand, 76.0f, NULL, NULL))
+            continue;
         if (bot_ent->waterlevel == 0)
         {
             vec3_t down;
@@ -1411,12 +1515,11 @@ static qboolean jb_probe_cover_duck(edict_t *bot_ent, edict_t *attacker, vec3_t 
         }
         VectorCopy(cand, cand_eye);
         cand_eye[2] += 20.0f;
-        if (!JB_NavHasVisionLOS(cand_eye, att_eye, bot_ent, attacker))
+        if (!JB_NavHasVisionLOS(cand_eye, threat_eye, bot_ent, vis_attacker))
         {
             VectorCopy(cand, out_pos);
             return true;
         }
-        (void)los_tr;
     }
     return false;
 }
@@ -1426,6 +1529,8 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
     jb_bot_t *b = JB_GetBot(targ);
     int att_slot = (attacker && g_edicts) ? (int)(attacker - g_edicts - 1) : -1;
     int targ_slot = (targ && g_edicts) ? (int)(targ - g_edicts - 1) : -1;
+    qboolean attacker_visible = false;
+    vec3_t cue_dir;
 
     if (!targ || !attacker || attacker == targ || !attacker->client)
         return;
@@ -1443,6 +1548,14 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
             pt_att->dmg_dealt[targ_slot] = 0.0f;
         pt_att->dmg_dealt[targ_slot] += (float)damage;
         pt_att->dmg_dealt_time[targ_slot] = level.time;
+        if (jb_bots[att_slot].active)
+        {
+            jb_bot_t *ab = &jb_bots[att_slot];
+            if (level.time - ab->recent_dmg_time[targ_slot] > 5.0f)
+                ab->recent_dmg_dealt[targ_slot] = 0.0f;
+            ab->recent_dmg_dealt[targ_slot] += (float)damage;
+            ab->recent_dmg_time[targ_slot] = level.time;
+        }
 
         if (pt_targ->first_hurt_by_time[att_slot] <= 0.0f ||
             level.time - pt_targ->first_hurt_by_time[att_slot] > 5.0f)
@@ -1452,13 +1565,74 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
     if (!b || JB_IsExplorePacifist())
         return;
 
+    attacker_visible = (b->enemy == attacker && b->enemy_lost_time <= 0.0f) ? true : false;
+
+    /* Fair directional hurt cue: invert impact vector `dir` (which points attacker->victim)
+     * so unseen hits turn toward the shot direction — NEVER reading live unseen attacker->s.origin! */
+    VectorClear(cue_dir);
+    if (dir && VectorLength(dir) > 0.05f)
+    {
+        VectorNegate(dir, cue_dir);
+        VectorNormalize(cue_dir);
+    }
+    else if (attacker_visible)
+    {
+        VectorSubtract(attacker->s.origin, targ->s.origin, cue_dir);
+        if (VectorLength(cue_dir) > 1.0f)
+            VectorNormalize(cue_dir);
+    }
+    else
+    {
+        /* Zero-dir splash/burn from unseen source -> turn roughly opposite current facing */
+        vec3_t fwd_c;
+        AngleVectors(b->cur_angles, fwd_c, NULL, NULL);
+        VectorNegate(fwd_c, cue_dir);
+        cue_dir[2] = 0.0f;
+        if (VectorLength(cue_dir) > 0.05f)
+            VectorNormalize(cue_dir);
+    }
+
+    if (!attacker_visible && (level.time - b->last_hurt_time) > 0.85f)
+    {
+        /* Human hurt-reaction delay (180..320 ms before turning/firing) eliminates 50 ms 40 Hz snaps! */
+        qboolean is_bm = (teamplay && teamplay->value == 1 && !JB_MOD_IS_CRASH()) ? true : false;
+        float eff_sk = JB_GetPersonaModeSkill(&b->profile, is_bm) * b->skill_mult * (jb_skill ? jb_skill->value : 1.0f);
+        float hdelay;
+        if (eff_sk < 0.35f) eff_sk = 0.35f;
+        hdelay = (0.19f + random() * 0.13f) / (0.65f + eff_sk * 0.38f);
+        if (hdelay < 0.14f) hdelay = 0.14f;
+        if (hdelay > 0.35f) hdelay = 0.35f;
+        b->hurt_react_until = level.time + hdelay;
+    }
+
     b->last_hurt_time = level.time;
     b->last_attacker = attacker;
-    VectorCopy(attacker->s.origin, b->threat_pos);
-    b->threat_time = level.time;
-    b->kill_linger_until = 0.0f;
     if (dir)
         VectorCopy(dir, b->last_hurt_dir);
+    if (VectorLength(cue_dir) > 0.05f)
+    {
+        VectorCopy(cue_dir, b->hurt_cue_dir);
+        b->hurt_cue_active = true;
+    }
+
+    if (attacker_visible)
+    {
+        VectorCopy(attacker->s.origin, b->threat_pos);
+        b->threat_time = level.time;
+    }
+    else if (VectorLength(cue_dir) > 0.05f)
+    {
+        /* Project directional hurt estimate along impact vector clamped to solid wall (no wallhack!) */
+        vec3_t eye_t, est_end;
+        trace_t htr;
+        VectorCopy(targ->s.origin, eye_t);
+        eye_t[2] += (targ->viewheight > 4) ? (float)targ->viewheight : 18.0f;
+        VectorMA(eye_t, 260.0f, cue_dir, est_end);
+        htr = gi.trace(eye_t, vec3_origin, vec3_origin, est_end, targ, MASK_SOLID);
+        VectorCopy(htr.endpos, b->threat_pos);
+        b->threat_time = level.time;
+    }
+    b->kill_linger_until = 0.0f;
 
     if (b->local_noise_level < 0.75f)
         b->local_noise_level = 0.75f;
@@ -1477,22 +1651,25 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
         JB_BehavEnabled(JB_BEHAV_DODGE) && targ->health > 0 && targ->health < 88)
     {
         vec3_t cov;
-        if (JB_CrashFindNearbyCover(targ, attacker, cov) || jb_probe_cover_duck(targ, attacker, cov))
+        if ((attacker_visible && JB_CrashFindNearbyCover(targ, attacker, cov)) ||
+            jb_probe_cover_duck(targ, b, cue_dir, attacker_visible ? attacker : NULL, cov))
         {
             VectorCopy(cov, b->cover_duck_pos);
             b->cover_duck_until = level.time + 1.05f;
+            b->human_urgent_evade = true;
         }
         b->burst_dmg_accum = 0.0f;
     }
 #else
-    if (b->burst_dmg_accum >= 45.0f && level.time >= b->cover_duck_until &&
+    if ((b->burst_dmg_accum >= 40.0f || targ->health < 45) && level.time >= b->cover_duck_until &&
         JB_BehavEnabled(JB_BEHAV_DODGE) && targ->health > 0 && targ->health < 80)
     {
         vec3_t cov;
-        if (jb_probe_cover_duck(targ, attacker, cov))
+        if (jb_probe_cover_duck(targ, b, cue_dir, attacker_visible ? attacker : NULL, cov))
         {
             VectorCopy(cov, b->cover_duck_pos);
-            b->cover_duck_until = level.time + 0.85f;
+            b->cover_duck_until = level.time + 0.90f;
+            b->human_urgent_evade = true;
         }
         b->burst_dmg_accum = 0.0f;
     }
@@ -1578,6 +1755,12 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
     unsigned short kill_conds = weap_cond;
     float dist = (targ && attacker) ? VectorDistance(targ->s.origin, attacker->s.origin) : 0.0f;
     int victim_bagcash = 0;
+
+    if (targ)
+    {
+        int dteam = (teamplay && teamplay->value && targ->client) ? targ->client->pers.team : 0;
+        JB_NavRecordDeathHeat(targ->s.origin, dteam);
+    }
 
     if (targ_slot >= 0 && targ_slot < MAX_CLIENTS)
     {
@@ -1714,7 +1897,7 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
                 JB_QueueDirectedTaunt(targ, attacker, false, death_conds, 1.15f);
             /* 2. Rival-specific death line when dominated by that specific rival */
             if (!bt->pending_chat_msg[0] && bt->killed_by_count[att_slot] >= 2)
-                JB_QueueRivalTaunt(targ, attacker, false, 1.35f);
+                JB_QueueRivalTauntEx(targ, attacker, false, death_conds, 1.35f);
         }
         if (!bt->pending_chat_msg[0])
             JB_QueueTauntEx(targ, JB_T_DEATH, death_conds, 0.80f);
@@ -1734,7 +1917,13 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
             ba->kill_linger_until = level.time + linger;
         }
 
-        if (targ_slot >= 0 && targ_slot < MAX_CLIENTS)
+        if (targ)
+    {
+        int dteam = (teamplay && teamplay->value && targ->client) ? targ->client->pers.team : 0;
+        JB_NavRecordDeathHeat(targ->s.origin, dteam);
+    }
+
+    if (targ_slot >= 0 && targ_slot < MAX_CLIENTS)
         {
             if (ba->killed_by_count[targ_slot] >= 2)
                 kill_conds |= JB_TC_REVENGE_KILL;
@@ -1785,7 +1974,7 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
         if (kill_conds != 0)
             JB_QueueDirectedTaunt(attacker, targ, true, kill_conds, 1.0f);
         if (!ba->pending_chat_msg[0])
-            JB_QueueRivalTaunt(attacker, targ, true, 1.0f);
+            JB_QueueRivalTauntEx(attacker, targ, true, kill_conds, 1.0f);
         if (!ba->pending_chat_msg[0])
         {
             if (ba->recent_kills >= 2)
@@ -1799,7 +1988,6 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
 void JB_OnItemPickup(edict_t *item_ent, edict_t *picker)
 {
     jb_bot_t *b = JB_GetBot(picker);
-    int i;
     if (b)
     {
         b->total_pickups++;
@@ -1819,31 +2007,30 @@ void JB_OnItemPickup(edict_t *item_ent, edict_t *picker)
     if (picker && picker->client)
         JB_OnSoundEvent(picker, item_ent->s.origin, 0.50f);
 
-    for (i = 0; i < jb_nav.num_items; i++)
-    {
-        if (jb_nav.items[i].ent == item_ent)
-        {
-            jb_nav.items[i].discovered = 1;
-            jb_nav.items[i].available = 0;
-            jb_nav.items[i].next_expected_spawn = level.time + jb_nav.items[i].respawn_interval;
-            break;
-        }
-    }
+    /* Team/bot-isolated item pickup tracking (zero cross-team global respawn leaks!) */
+    JB_NavNoteItemPickup(item_ent, picker);
 }
 
 void JB_OnSafeSteal(edict_t *thief, int victim_team, int amount)
 {
     int i;
+    vec3_t alarm_pos;
     (void)amount;
     if (victim_team == 1 || victim_team == 2)
     {
+        /* Freeze alarm location at the robbed safe (never track live thief->s.origin through walls!) */
+        if (jb_nav.has_safe[victim_team])
+            VectorCopy(jb_nav.safe_pos[victim_team], alarm_pos);
+        else if (thief)
+            VectorCopy(thief->s.origin, alarm_pos);
+        else
+            VectorClear(alarm_pos);
+
         jb_nav.safe_raid_time[victim_team] = level.time;
-        jb_nav.safe_raider[victim_team] = thief;
+        jb_nav.safe_raider[victim_team] = NULL;
+        VectorCopy(alarm_pos, jb_nav.safe_raid_pos[victim_team]);
         if (thief)
-        {
-            VectorCopy(thief->s.origin, jb_nav.safe_raid_pos[victim_team]);
-            JB_OnSoundEvent(thief, thief->s.origin, 0.65f);
-        }
+            JB_OnSoundEvent(thief, alarm_pos, 0.65f);
 
         {
             int mc = jb_max_clients_clamped();
@@ -1867,13 +2054,28 @@ void JB_OnSafeSteal(edict_t *thief, int victim_team, int amount)
                         ob->goal_lock_until = 0.0f;
                         ob->bm_urgent_eval_cd = 0.0f;
                     }
-                    if (thief)
+                    /* Fair safe-alarm alert: every defender hears the alarm at their own safe */
+                    VectorCopy(alarm_pos, ob->threat_pos);
+                    ob->threat_time = level.time;
+
+                    /* ONLY populate seen_raider_ent if this defender genuinely SEES the thief (true FOV + LOS)! */
+                    if (thief && !e->deadflag && thief->inuse && !thief->deadflag &&
+                        VectorDistance(e->s.origin, thief->s.origin) < 750.0f &&
+                        gi.inPVS(e->s.origin, thief->s.origin))
                     {
-                        VectorCopy(thief->s.origin, ob->threat_pos);
-                        ob->threat_time = level.time;
-                        if (!e->deadflag && thief->inuse && !thief->deadflag &&
-                            VectorDistance(e->s.origin, thief->s.origin) < 750.0f &&
-                            gi.inPVS(e->s.origin, thief->s.origin))
+                        vec3_t eye_d, targ_t, to_t;
+                        float dyaw, horiz, tpitch, cpitch;
+                        VectorCopy(e->s.origin, eye_d);
+                        eye_d[2] += (e->viewheight > 4) ? (float)e->viewheight : 18.0f;
+                        VectorCopy(thief->s.origin, targ_t);
+                        targ_t[2] += 16.0f;
+                        VectorSubtract(targ_t, eye_d, to_t);
+                        dyaw = fabsf(JB_AngleDiff(vectoyaw(to_t), ob->cur_angles[YAW]));
+                        horiz = sqrtf(to_t[0] * to_t[0] + to_t[1] * to_t[1]);
+                        tpitch = (horiz > 1.0f || fabsf(to_t[2]) > 1.0f) ? (-atan2f(to_t[2], horiz) * (180.0f / 3.14159265f)) : 0.0f;
+                        cpitch = JB_AngleDiff(ob->cur_angles[PITCH], 0.0f);
+                        if (dyaw <= 72.0f && fabsf(tpitch - cpitch) <= 38.0f &&
+                            JB_NavHasVisionLOS(eye_d, targ_t, e, thief))
                         {
                             ob->seen_raider_ent = thief;
                             ob->seen_raider_time = level.time;
@@ -2543,9 +2745,12 @@ void JB_RunFrame(void)
         b->last_think_time = level.time;
 
         memset(&ucmd, 0, sizeof(ucmd));
-        ucmd.msec = (byte)(dt * 1000.0f);
-        if (ucmd.msec < 10) ucmd.msec = 10;
-        if (ucmd.msec > 150) ucmd.msec = 150;
+        {
+            int ms = (int)(dt * 1000.0f + 0.5f);
+            if (ms < 10) ms = 10;
+            if (ms > 150) ms = 150;
+            ucmd.msec = (byte)ms;
+        }
         ucmd.impulse = 0;
 
         if (level.intermissiontime)
@@ -2667,8 +2872,14 @@ void JB_RunFrame(void)
 static int jb_parse_team_arg(const char *s)
 {
     if (!s || !s[0]) return 0;
-    if (!Q_stricmp(s, "1") || !Q_stricmp(s, "d") || !Q_stricmp(s, "dragon") || !Q_stricmp(s, "dragons")) return 1;
-    if (!Q_stricmp(s, "2") || !Q_stricmp(s, "n") || !Q_stricmp(s, "nikki") || !Q_stricmp(s, "nikkis")) return 2;
+    if (!Q_stricmp(s, "1") || !Q_stricmp(s, "d") || !Q_stricmp(s, "dragon") || !Q_stricmp(s, "dragons") ||
+        !Q_stricmp(s, "c") || !Q_stricmp(s, "cs") || !Q_stricmp(s, "crash") ||
+        !Q_stricmp(s, "s") || !Q_stricmp(s, "santa") || !Q_stricmp(s, "santas"))
+        return 1;
+    if (!Q_stricmp(s, "2") || !Q_stricmp(s, "n") || !Q_stricmp(s, "nikki") || !Q_stricmp(s, "nikkis") ||
+        !Q_stricmp(s, "m") || !Q_stricmp(s, "cm") || !Q_stricmp(s, "mafia") || !Q_stricmp(s, "gang") ||
+        !Q_stricmp(s, "e") || !Q_stricmp(s, "elf") || !Q_stricmp(s, "elves"))
+        return 2;
     return 0;
 }
 

@@ -2327,6 +2327,107 @@ void G_SetStats (edict_t *ent)
 		return;
 	}
 
+	/* JoyBots fast-path: keep core gameplay & EYECAM chase stats updated in O(1) while skipping
+	 * single-player 1,939-edict hired-cast scans, 19 per-tick FindItem() string lookups, and HUD stufftext. */
+	if (JB_IsBot (ent))
+	{
+		static int s_a_init = 0;
+		static int s_a1 = 0, s_a2 = 0, s_a3 = 0, s_ah1 = 0, s_ah2 = 0, s_ah3 = 0;
+
+		if (!s_a_init)
+		{
+			gitem_t *it;
+			if ((it = FindItem ("Helmet Armor")) != NULL)       s_a1 = ITEM_INDEX (it);
+			if ((it = FindItem ("Jacket Armor")) != NULL)       s_a2 = ITEM_INDEX (it);
+			if ((it = FindItem ("Legs Armor")) != NULL)         s_a3 = ITEM_INDEX (it);
+			if ((it = FindItem ("Helmet Armor Heavy")) != NULL) s_ah1 = ITEM_INDEX (it);
+			if ((it = FindItem ("Jacket Armor heavy")) != NULL) s_ah2 = ITEM_INDEX (it);
+			if ((it = FindItem ("Legs Armor Heavy")) != NULL)   s_ah3 = ITEM_INDEX (it);
+			s_a_init = 1;
+		}
+
+		ent->client->ps.stats[STAT_HEALTH] = ent->health;
+		ent->client->ps.stats[STAT_ARMOR1] = (s_ah1 && ent->client->pers.inventory[s_ah1])
+			? (ent->client->pers.inventory[s_ah1] + 1024) : (s_a1 ? ent->client->pers.inventory[s_a1] : 0);
+		ent->client->ps.stats[STAT_ARMOR2] = (s_ah2 && ent->client->pers.inventory[s_ah2])
+			? (ent->client->pers.inventory[s_ah2] + 1024) : (s_a2 ? ent->client->pers.inventory[s_a2] : 0);
+		ent->client->ps.stats[STAT_ARMOR3] = (s_ah3 && ent->client->pers.inventory[s_ah3])
+			? (ent->client->pers.inventory[s_ah3] + 1024) : (s_a3 ? ent->client->pers.inventory[s_a3] : 0);
+
+		if (!level.bar_lvl)
+		{
+			if (!ent->client->ammo_index)
+			{
+				ent->client->ps.stats[STAT_AMMO_ICON] = 0;
+				ent->client->ps.stats[STAT_AMMO] = 0;
+				item = NULL;
+			}
+			else
+			{
+				item = &itemlist[ent->client->ammo_index];
+				ent->client->ps.stats[STAT_AMMO_ICON] = gi.imageindex (item->icon);
+				ent->client->ps.stats[STAT_AMMO] = ent->client->pers.inventory[ent->client->ammo_index];
+			}
+			if (item && item->pickup_name && !strcmp (item->pickup_name, "Gas"))
+				ent->client->ps.stats[STAT_CLIP] = -1;
+			else
+				ent->client->ps.stats[STAT_CLIP] = ent->client->pers.weapon_clip[ent->client->clip_index];
+		}
+		else
+		{
+			ent->client->ps.stats[STAT_AMMO_ICON] = 0;
+			ent->client->ps.stats[STAT_AMMO] = 0;
+			ent->client->ps.stats[STAT_CLIP] = -1;
+		}
+
+		if (deathmatch->value && teamplay->value != 1)
+			ent->client->ps.stats[STAT_CASH] = ent->client->resp.score;
+		else
+			ent->client->ps.stats[STAT_CASH] = ent->client->pers.currentcash;
+
+		ent->client->ps.stats[STAT_FRAGS] = ent->client->resp.score;
+		ent->client->ps.stats[STAT_DEPOSITED] = ent->client->resp.deposited;
+		ent->client->ps.stats[STAT_SELECTED_ITEM] = ent->client->pers.selected_item;
+		ent->client->ps.stats[STAT_LAYOUTS] = deathmatch->value ? 1 : 0;
+
+		if ((int)timelimit->value && level.modeset == MATCH)
+		{
+			if (level.framenum > (level.startframe + (((int)timelimit->value * 60 * framerate) - (60 * framerate + framerate / 2))))
+				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 60 * framerate) + level.startframe - level.framenum) / framerate);
+			else
+				ent->client->ps.stats[STAT_BAGCASH] = ((((int)timelimit->value * 60 * framerate) + level.startframe - level.framenum) / (60 * framerate));
+			if (ent->client->ps.stats[STAT_BAGCASH] < 0)
+				ent->client->ps.stats[STAT_BAGCASH] = 0;
+		}
+		else
+		{
+			ent->client->ps.stats[STAT_BAGCASH] = 0;
+		}
+
+		if (level.modeset >= ENDGAME)
+			ent->client->ps.stats[STAT_TIMER] = (int)(LEVELEND_TIMEOUT - (level.time - level.intermissiontime));
+		else if (level.map_startframe)
+		{
+			if (level.framenum > (level.map_startframe + (((int)map_timelimit->value * 60 * framerate) - (60 * framerate + framerate / 2))))
+				ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 60 * framerate) + level.map_startframe - level.framenum) / framerate);
+			else
+				ent->client->ps.stats[STAT_TIMER] = ((((int)map_timelimit->value * 60 * framerate) + level.map_startframe - level.framenum) / (60 * framerate));
+		}
+		else
+			ent->client->ps.stats[STAT_TIMER] = (int)map_timelimit->value;
+		if (ent->client->ps.stats[STAT_TIMER] < 0)
+			ent->client->ps.stats[STAT_TIMER] = 0;
+
+		if (deathmatch->value && teamplay->value)
+		{
+			ent->client->ps.stats[STAT_TEAM1_SCORE] = team_cash[1];
+			ent->client->ps.stats[STAT_TEAM2_SCORE] = team_cash[2];
+			ent->client->ps.stats[STAT_TEAM1_FLASH] = 0;
+			ent->client->ps.stats[STAT_TEAM2_FLASH] = 0;
+		}
+		return;
+	}
+
 
 	//
 	// health

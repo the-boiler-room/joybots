@@ -62,10 +62,12 @@ static int jb_parse_team_token(const char *tok)
 {
     if (!tok || !tok[0]) return 0;
     if (!Q_stricmp(tok, "1") || !Q_stricmp(tok, "d") || !Q_stricmp(tok, "dragon") || !Q_stricmp(tok, "dragons") ||
-        !Q_stricmp(tok, "c") || !Q_stricmp(tok, "cs") || !Q_stricmp(tok, "crash"))
+        !Q_stricmp(tok, "c") || !Q_stricmp(tok, "cs") || !Q_stricmp(tok, "crash") ||
+        !Q_stricmp(tok, "s") || !Q_stricmp(tok, "santa") || !Q_stricmp(tok, "santas"))
         return 1;
     if (!Q_stricmp(tok, "2") || !Q_stricmp(tok, "n") || !Q_stricmp(tok, "nikki") || !Q_stricmp(tok, "nikkis") ||
-        !Q_stricmp(tok, "m") || !Q_stricmp(tok, "cm") || !Q_stricmp(tok, "mafia") || !Q_stricmp(tok, "gang"))
+        !Q_stricmp(tok, "m") || !Q_stricmp(tok, "cm") || !Q_stricmp(tok, "mafia") || !Q_stricmp(tok, "gang") ||
+        !Q_stricmp(tok, "e") || !Q_stricmp(tok, "elf") || !Q_stricmp(tok, "elves"))
         return 2;
     return 0;
 }
@@ -175,17 +177,13 @@ static int jb_bot_mode_to_kpx_wire(int mode)
 
 static qboolean jb_pop_is_kpx_client(const edict_t *ent)
 {
-    const char *ver;
     if (!ent || !ent->inuse || !ent->client || JB_IsBot(ent))
         return false;
 #ifdef JB_MOD_CRASH
-    if (ent->client->pers.kpx_client)
-        return true;
+    return ent->client->pers.kpx_client ? true : false;
+#else
+    return ent->client->kpx_client ? true : false;
 #endif
-    ver = Info_ValueForKey(ent->client->pers.userinfo, "ver");
-    if (ver && (strstr(ver, "kpx") || strstr(ver, "KPX")))
-        return true;
-    return false;
 }
 
 static int jb_parse_bot_mode_str(const char *s)
@@ -258,7 +256,7 @@ void JB_PopSendBotList(edict_t *ent)
     size_t blen = 0;
     qboolean is_bm = JB_MOD_IS_BAGMAN();
 
-    if (!ent || !ent->inuse || !ent->client || JB_IsBot(ent))
+    if (!jb_pop_is_kpx_client(ent))
         return;
 
     gi.WriteByte(svc_stufftext);

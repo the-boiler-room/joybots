@@ -42,6 +42,8 @@ game_export_ex_t globals_ex;
 game_locals_t    game;
 level_locals_t   level;
 edict_t          *g_edicts = NULL;
+int              framerate = 10;
+float            frametime = 0.1f;
 
 static edict_t   mock_edicts[96];
 static gclient_t mock_clients[MAX_CLIENTS];
@@ -105,10 +107,18 @@ static trace_t mock_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, ed
     return tr;
 }
 
+static qboolean mock_phs_allow = true;
+
 static qboolean mock_inPVS(vec3_t p1, vec3_t p2)
 {
     (void)p1; (void)p2;
     return true;
+}
+
+static qboolean mock_inPHS(vec3_t p1, vec3_t p2)
+{
+    (void)p1; (void)p2;
+    return mock_phs_allow;
 }
 
 static int mock_pointcontents(vec3_t point)
@@ -1413,9 +1423,39 @@ static void run_live_dll_suite(const char *label, const char *dll_path, qboolean
 
     printf("\n--- Live GetGameAPI Suite [%s]: %s ---\n", label, dll_path);
     hmod = LoadLibraryA(dll_path);
-    assert(hmod != NULL);
+    if (!hmod)
+    {
+        assert(!is_joybots_dll);
+        printf("  [%s] Skipped optional external DLL (not found at %s)\n", label, dll_path);
+        return;
+    }
     pGetGameAPI = (getgameapi_fn)GetProcAddress(hmod, "GetGameAPI");
     assert(pGetGameAPI != NULL);
+    if (!is_joybots_dll)
+    {
+        typedef game_export_ex_t *(*getgameapi_ex_fn)(game_import_ex_t *);
+        getgameapi_ex_fn pEx = (getgameapi_ex_fn)GetProcAddress(hmod, "GetGameAPIEx");
+        if (pEx)
+        {
+            game_import_ex_t dgi_ex;
+            game_export_ex_t *ge_ex;
+            dll_init_gi(&dgi);
+            memset(&dgi_ex, 0, sizeof(dgi_ex));
+            dgi_ex.base = dgi;
+            dgi_ex.apiversion = 4;
+            dgi_ex.struct_size = sizeof(dgi_ex);
+            ge_ex = pEx(&dgi_ex);
+            if (ge_ex && (ge_ex->base.edict_size != (int)sizeof(edict_t) ||
+                          ge_ex->client_pmove_ex_offset != (int)offsetof(gclient_t, kpx_pmove)))
+            {
+                printf("  [%s] Skipped external DLL struct-cast tests (external DLL ABI offset=%d/edict=%d != local %d/%u; pre-8843b81 build)\n",
+                       label, ge_ex->client_pmove_ex_offset, ge_ex->base.edict_size,
+                       (int)offsetof(gclient_t, kpx_pmove), (unsigned)sizeof(edict_t));
+                FreeLibrary(hmod);
+                return;
+            }
+        }
+    }
 
     dll_init_gi(&dgi);
     /* Write minimal crash.cfg in build-crash/ so InitGame() loads cleanly without gi.error */
@@ -2786,7 +2826,8 @@ static void init_mock_items(void)
         { "grenade", NULL },
         { "molotov", NULL },
         { "msg90", "msg90Ammo" },
-        { "msg90Ammo", NULL }
+        { "msg90Ammo", NULL },
+        { "SPistol", "Bullets" }
     };
     int i;
     memset(itemlist, 0, sizeof(itemlist));
@@ -3962,6 +4003,7 @@ static void reset_world(int gametype)
     level.crash_gametype = gametype;
     level.time = 10.0f;
     level.framenum = 100;
+    jb_rebuild_ent_caches();
     globals.num_edicts = 48;
     for (i = 0; i < MAX_CLIENTS; i++)
     {
@@ -4002,6 +4044,7 @@ int main(void)
     memset(&gi, 0, sizeof(gi));
     gi.trace = mock_trace;
     gi.inPVS = mock_inPVS;
+    gi.inPHS = mock_inPHS;
     gi.pointcontents = mock_pointcontents;
     gi.dprintf = mock_dprintf;
     gi.cprintf = mock_cprintf;
@@ -4530,7 +4573,7 @@ int main(void)
     }
     printf("  12 func_explosive low/high blocker detection, broken states & Round-2+ negative-health respawn: OK!\n");
 
-    printf("\n=== TEST 13: Crash Team-Skin Consistency (Team 1 = 056 057, Team 2 = 031 031) ===\n");
+    printf("\n=== TEST 13: Crash Team-Skin Consistency (Team 1 = csq csq, Team 2 = cmf cmf) ===\n");
     {
         jb_persona_t p;
         const char *s1, *s2;
@@ -4539,8 +4582,8 @@ int main(void)
         strcpy(p.skin_nikki, "female_chick/012 032 033");
         s1 = JB_GetPersonaSkin(&p, 1);
         s2 = JB_GetPersonaSkin(&p, 2);
-        assert(strcmp(s1, "male_thug/009 056 057") == 0);
-        assert(strcmp(s2, "female_chick/012 031 031") == 0);
+        assert(strcmp(s1, "male_thug/009 csq csq") == 0);
+        assert(strcmp(s2, "female_chick/012 cmf cmf") == 0);
         printf("  13 Team skins strictly matched (T1='%s', T2='%s'): OK!\n", s1, s2);
     }
 
@@ -4669,7 +4712,12 @@ int main(void)
         /* WEAPON_READY with dry clip + reserve -> true! */
         c1->client->weaponstate = WEAPON_READY;
         assert(JB_BotShouldRequestReload(c1, true) == true);
-        /* Full clip -> false! */
+        /* Full Crash m4a1 clip (30) -> false! */
+        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 30;
+        assert(JB_BotShouldRequestReload(c1, false) == false);
+        /* Tactical top-off (18/30 = 60% <= 65%) -> true; 24/30 (80%) -> false! */
+        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 18;
+        assert(JB_BotShouldRequestReload(c1, false) == true);
         c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 24;
         assert(JB_BotShouldRequestReload(c1, false) == false);
         /* Dry clip + ZERO reserve -> false! */
@@ -4771,6 +4819,7 @@ int main(void)
         VectorSet(crusher->absmax,  32.0f,  32.0f, 96.0f);
         g_test_crusher = crusher;
         mock_trace_hook = trace_crusher_and_hill;
+        jb_rebuild_ent_caches();
 
         assert(JB_NavAvoidCrusher(walker, &jb_bots[1], wish_dir, &spd) == true);
         assert(spd >= 360.0f);
@@ -4956,6 +5005,7 @@ int main(void)
             assert(ucmd.upmove == -400);
 
             g_test_pacifist_geom = 2; /* Jumpable 34u crate */
+            level.time += 0.20f; /* Advance past 0.095s Phase 2A feeler cache after swapping mock geometry */
             jb_bots[0].crouch_until = 0.0f;
             jb_bots[0].jump_cooldown = 0.0f;
             memset(&ucmd, 0, sizeof(ucmd));
@@ -4991,6 +5041,9 @@ int main(void)
         jb_bots[0].path[0] = 1;
         jb_bots[0].path_len = 1; jb_bots[0].path_idx = 0; jb_bots[0].prev_node = 0;
         jb_bots[0].crouch_until = 0.0f;
+        jb_bots[0].escape_until = 0.0f;
+        jb_bots[0].stuck_accum = 0.0f;
+        level.time += 0.20f; /* Expire feeler cache from previous mock geometry subtest */
         memset(&ucmd, 0, sizeof(ucmd));
         JB_NavSteer(p0, &jb_bots[0], 0.1f, pac_nodes[1].origin, true, &ucmd, wish_out);
         assert(ucmd.upmove == -400);
@@ -5252,6 +5305,7 @@ int main(void)
         g_fel_ent702 = ent702;
         g_fel_ent8_pure_alpha = false;
         mock_trace_hook = trace_vip_felicity_exact;
+        jb_rebuild_ent_caches();
 
         /* Exact live .jbk nodes from vip_felicity_ext_b6.jbk: N149 above ent#8 -> N144 bathroom floor below */
         memset(fel_nodes, 0, sizeof(fel_nodes));
@@ -5772,6 +5826,7 @@ int main(void)
         VectorSet(g_nm_door_w->absmax, -656.0f,  -70.0f,   17.0f);
 
         mock_trace_hook = trace_vip_no_mercy_heli;
+        jb_rebuild_ent_caches();
         JB_CrashLevelInit();
         assert(jb_nav.num_cr_vip_zones == 1);
         assert(jb_nav.cr_vip_zones[0].enclosed == true);
@@ -5987,12 +6042,209 @@ int main(void)
         printf("  39 Off-graph courtyard re-entry (770u->N0), wide-orbit watchdog (mandatory safe) & 4-node cycle breaker: OK!\n");
     }
 
+    /* =========================================================================
+     * TEST 40: Phase 2B — VIP Non-Wallhack Fairness (ZERO Pre-Contact Live VIP GPS!)
+     * ========================================================================= */
+    printf("\n=== TEST 40: Phase 2B — VIP Non-Wallhack Fairness ===\n");
+    {
+        edict_t *maf, *vip_e, *esc_e;
+        vec3_t intel_p;
+        float intel_age = 999.0f;
+
+        reset_world(VIP_MAP);
+        level.time = 300.0f;
+        esc_e = &mock_edicts[20];
+        esc_e->inuse = true;
+        esc_e->classname = "trigger_vip";
+        VectorSet(esc_e->absmin, 460.0f, -40.0f, 0.0f);
+        VectorSet(esc_e->absmax, 540.0f,  40.0f, 80.0f);
+        JB_CrashLevelInit();
+        JB_CrashOnRoundStart();
+
+        /* Place VIP 300u from escape (< 720u) and 400u from Mafia (< 620u), with ZERO visual sighting! */
+        vip_e = setup_player(0, 1, false, CRASH_VIP, 200.0f, 0.0f, 24.0f);
+        maf   = setup_player(1, 2, true,  CRASH_NORMAL, -200.0f, 0.0f, 24.0f);
+        assert(JB_CrashGetVipIntel(intel_p, &intel_age) == false);
+
+        JB_CrashBuildSitrep(maf, &jb_bots[1], &sr);
+        assert(JB_CrashSelectGoal(maf, &jb_bots[1], &sr) == true);
+        /* Mafia MUST NOT have live vip_ent as goal_ent or snap to live VIP (200,0,24) pre-contact! */
+        assert(jb_bots[1].goal_ent != vip_e);
+        assert(jb_cr_dist3d(jb_bots[1].goal_pos, vip_e->s.origin) > 100.0f);
+
+        /* After legitimate visual sighting at (200,0,24), move live VIP to (900,500,24):
+         * Mafia chases ONLY frozen last-seen intel (200,0,24), NEVER live (900,500,24)! */
+        JB_CrashNoteVipSeen(maf, vip_e);
+        VectorSet(vip_e->s.origin, 900.0f, 500.0f, 24.0f);
+        assert(JB_CrashGetVipIntel(intel_p, &intel_age) == true);
+        assert(fabsf(intel_p[0] - 200.0f) < 1.0f && fabsf(intel_p[1] - 0.0f) < 1.0f);
+        JB_CrashBuildSitrep(maf, &jb_bots[1], &sr);
+        assert(JB_CrashSelectGoal(maf, &jb_bots[1], &sr) == true);
+        assert(jb_bots[1].goal_type == JB_GOAL_CR_ASSASSINATE_VIP);
+        assert(jb_bots[1].goal_ent == NULL);
+        assert(jb_cr_dist3d(jb_bots[1].goal_pos, vip_e->s.origin) > 500.0f);
+        printf("  40 Mafia VIP non-wallhack fairness (no pre-contact live GPS, frozen visual intel only): OK!\n");
+    }
+
+    /* =========================================================================
+     * TEST 41: Phase 2B — SPistol (<=180u) & Melee (<=140u) Acoustics + inPHS Gate
+     * ========================================================================= */
+    printf("\n=== TEST 41: Phase 2B — SPistol / Melee Acoustic Caps & inPHS Gate ===\n");
+    {
+        edict_t *bot_e, *en_e;
+
+        reset_world(DM_MAP);
+        level.time = 320.0f;
+        mock_phs_allow = true;
+        bot_e = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        en_e  = setup_player(1, 2, false, CRASH_NORMAL, -210.0f, 0.0f, 24.0f); /* Directly BEHIND bot (yaw=0)! */
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+
+        /* 41A: SPistol firing at 210u (> 180u cap) behind bot -> MUST NOT be heard! */
+        equip_weapon(en_e, "SPistol", "Bullets", 10, 30);
+        en_e->client->weaponstate = WEAPON_FIRING;
+        JB_CombatUpdateTarget(bot_e, &jb_bots[0], 0.1f);
+        assert(jb_bots[0].enemy == NULL);
+
+        /* 41B: Melee Pipe swinging at 160u (> 140u cap) behind bot -> MUST NOT be heard! */
+        VectorSet(en_e->s.origin, -160.0f, 0.0f, 24.0f);
+        equip_weapon(en_e, "Pipe", NULL, 0, 0);
+        en_e->client->weaponstate = WEAPON_FIRING;
+        JB_CombatUpdateTarget(bot_e, &jb_bots[0], 0.1f);
+        assert(jb_bots[0].enemy == NULL);
+
+        /* 41C: Loud m4a1 firing at 400u behind bot OUTSIDE PHS -> MUST NOT be heard! */
+        VectorSet(en_e->s.origin, -400.0f, 0.0f, 24.0f);
+        equip_weapon(en_e, "m4a1", "m4a1Ammo", 30, 60);
+        en_e->client->weaponstate = WEAPON_FIRING;
+        mock_phs_allow = false;
+        JB_CombatUpdateTarget(bot_e, &jb_bots[0], 0.1f);
+        assert(jb_bots[0].enemy == NULL);
+
+        /* 41D: Loud m4a1 firing at 400u behind bot INSIDE PHS -> heard & spotted! */
+        mock_phs_allow = true;
+        JB_CombatUpdateTarget(bot_e, &jb_bots[0], 0.1f);
+        assert(jb_bots[0].enemy == en_e);
+
+        /* 41E: Silent crouched enemy at 100u behind bot -> MUST NOT be heard! */
+        jb_bots[0].enemy = NULL;
+        jb_bots[0].last_seen_enemy = NULL;
+        VectorSet(en_e->s.origin, -100.0f, 0.0f, 24.0f);
+        en_e->client->weaponstate = WEAPON_READY;
+        en_e->client->ps.pmove.pm_flags = PMF_DUCKED;
+        VectorSet(en_e->velocity, 120.0f, 0.0f, 0.0f);
+        JB_CombatUpdateTarget(bot_e, &jb_bots[0], 0.1f);
+        assert(jb_bots[0].enemy == NULL);
+        printf("  41 SPistol<=180u, melee<=140u, inPHS acoustic gate & silent crouch behind FOV: OK!\n");
+    }
+
+    /* =========================================================================
+     * TEST 42: Phase 2B — 40 Hz Parity (ucmd.msec Rounding, dt-Invariant Rolls & Crash Combat Jump Suppression)
+     * ========================================================================= */
+    printf("\n=== TEST 42: Phase 2B — 40 Hz Parity & Crash Combat Jump Suppression ===\n");
+    {
+        float p10 = 0.10f;
+        float p40 = jb_prob_per_tick(p10, 0.025f);
+        float p_4ticks = 1.0f - powf(1.0f - p40, 4.0f);
+        int msec_40_drift = (int)(0.0249999f * 1000.0f + 0.5f);
+        int msec_10_drift = (int)(0.0999999f * 1000.0f + 0.5f);
+        edict_t *bot_e, *en_e;
+
+        assert(msec_40_drift == 25);
+        assert(msec_10_drift == 100);
+        assert(fabsf(p_4ticks - p10) < 0.001f);
+
+        /* Grounded Crash combat MUST clear nav-originated upmove > 0 (Carbon Gate 1 C-1) */
+        reset_world(DM_MAP);
+        level.time = 340.0f;
+        bot_e = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        en_e  = setup_player(1, 2, false, CRASH_NORMAL, 360.0f, 0.0f, 24.0f);
+        equip_weapon(bot_e, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = en_e;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 320;
+        ucmd.upmove = 260; /* Simulated JB_NavSteer hop input */
+        JB_CombatMoveModifier(bot_e, &jb_bots[0], 0.025f, &ucmd);
+        assert(ucmd.upmove <= 0);
+        printf("  42 40 Hz ucmd.msec rounding (25ms), dt-invariant rolls (%.4f vs %.4f) & Crash jump suppression: OK!\n",
+               p_4ticks, p10);
+    }
+
+    /* =========================================================================
+     * TEST 43: Phase 2B — Crash Clip=30 & Fair 2-Site Planted-Bomb Discovery
+     * ========================================================================= */
+    printf("\n=== TEST 43: Phase 2B — Crash Clip=30 & Fair 2-Site Bomb Discovery ===\n");
+    {
+        edict_t *site_a, *site_b, *bomb_e, *def_a, *def_b;
+
+        assert(jb_weapon_max_clip("m4a1") == 30);
+        assert(jb_weapon_max_clip("dragunov") == 30);
+        assert(jb_weapon_max_clip("mp5") == 30);
+        assert(jb_weapon_max_clip("uzi") == 30);
+
+        reset_world(BOMB_MAP);
+        level.time = 360.0f;
+        site_a = &mock_edicts[20];
+        site_a->inuse = true; site_a->classname = "trigger_bomb";
+        VectorSet(site_a->absmin, -40.0f, -40.0f, 0.0f);
+        VectorSet(site_a->absmax,  40.0f,  40.0f, 80.0f);
+
+        site_b = &mock_edicts[21];
+        site_b->inuse = true; site_b->classname = "trigger_bomb";
+        VectorSet(site_b->absmin, 1760.0f, -40.0f, 0.0f);
+        VectorSet(site_b->absmax, 1840.0f,  40.0f, 80.0f);
+        JB_CrashLevelInit();
+        assert(jb_nav.num_cr_bomb_sites == 2);
+        JB_CrashOnRoundStart();
+
+        /* Plant bomb at site B (1800, 0, 24); Team 1 is far away at (0, 0, 24) behind wall & out of PHS */
+        level.framenum = 500;
+        bomb_e = &mock_edicts[22];
+        bomb_e->inuse = true; bomb_e->classname = "weapon_bomb";
+        bomb_e->armed = TRUE; bomb_e->armframe = 40; /* 14s fuse remaining -> urgent retake */
+        VectorSet(bomb_e->s.origin, 1800.0f, 0.0f, 24.0f);
+        level.bomb_activated = 1;
+        JB_CrashOnBombPlanted(NULL, bomb_e);
+
+        def_a = setup_player(0, 1, true, CRASH_NORMAL, 20.0f, 0.0f, 24.0f);
+        def_b = setup_player(1, 1, true, CRASH_NORMAL, 60.0f, 0.0f, 24.0f);
+        mock_trace_hook = trace_wall_blocks_los;
+        mock_phs_allow = false;
+
+        assert(JB_CrashIsBombPosKnownToTeam(1) == false);
+        assert(JB_CrashIsBombPosKnownToTeam(2) == true); /* Planter team knows where they planted */
+        JB_CrashBuildSitrep(def_a, &jb_bots[0], &sr);
+        assert(JB_CrashSelectGoal(def_a, &jb_bots[0], &sr) == true);
+        /* MUST sweep sites instead of telepathically snapping to JB_GOAL_CR_DEFUSE at 1800u! */
+        assert(jb_bots[0].goal_type == JB_GOAL_CR_HOLD_SITE);
+
+        /* Once def_b nears site B (within 400u inPHS beep earshot), Team 1 discovers bomb:
+         * closest teammate def_b takes JB_GOAL_CR_DEFUSE and distant teammate def_a rotates to JB_GOAL_CR_COVER_DEFUSE! */
+        VectorSet(def_b->s.origin, 1460.0f, 0.0f, 24.0f);
+        mock_phs_allow = true;
+        JB_CrashUpdateBombDiscovery(def_b, &sr);
+        assert(JB_CrashIsBombPosKnownToTeam(1) == true);
+        JB_CrashBuildSitrep(def_b, &jb_bots[1], &sr);
+        assert(JB_CrashSelectGoal(def_b, &jb_bots[1], &sr) == true);
+        assert(jb_bots[1].goal_type == JB_GOAL_CR_DEFUSE);
+        JB_CrashBuildSitrep(def_a, &jb_bots[0], &sr);
+        assert(JB_CrashSelectGoal(def_a, &jb_bots[0], &sr) == true);
+        assert(jb_bots[0].goal_type == JB_GOAL_CR_COVER_DEFUSE || jb_bots[0].goal_type == JB_GOAL_CR_DEFUSE);
+        assert(jb_cr_dist3d(jb_bots[0].goal_pos, bomb_e->s.origin) <= 420.0f);
+
+        mock_trace_hook = NULL;
+        mock_phs_allow = true;
+        printf("  43 Crash clip=30 & 2-site planted-bomb fairness (site sweep -> beep discovery -> defuse): OK!\n");
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 39 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 43 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

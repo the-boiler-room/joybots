@@ -1342,17 +1342,25 @@ static int jb_pick_matching_entry(const jb_taunt_entry_t *entries, int cnt,
     /* Strongly prefer exact situational condition-matched lines over generic untagged lines */
     if (n_tag > 0)
     {
-        int pick = tagged[rand() % n_tag];
-        if (n_tag > 1 && pick == avoid_idx)
-            pick = tagged[(rand() % (n_tag - 1) + 1) % n_tag];
-        return pick;
+        int avail[JB_MAX_TAUNTS_PER_CAT + JB_MAX_DIRECTED_TAUNTS];
+        int na = 0;
+        for (i = 0; i < n_tag; i++)
+        {
+            if (tagged[i] != avoid_idx)
+                avail[na++] = tagged[i];
+        }
+        return (na > 0) ? avail[rand() % na] : tagged[rand() % n_tag];
     }
     if (n_untag > 0)
     {
-        int pick = untagged[rand() % n_untag];
-        if (n_untag > 1 && pick == avoid_idx)
-            pick = untagged[(rand() % (n_untag - 1) + 1) % n_untag];
-        return pick;
+        int avail[JB_MAX_TAUNTS_PER_CAT + JB_MAX_DIRECTED_TAUNTS];
+        int na = 0;
+        for (i = 0; i < n_untag; i++)
+        {
+            if (untagged[i] != avoid_idx)
+                avail[na++] = untagged[i];
+        }
+        return (na > 0) ? avail[rand() % na] : untagged[rand() % n_untag];
     }
     return -1;
 }
@@ -1460,7 +1468,8 @@ void JB_QueueDirectedTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kil
     if (!JB_GetPlayerNickname(other_ent, nick, sizeof(nick)))
         return;
 
-    pick = jb_pick_matching_entry(arr, cnt, event_conds, -1);
+    pick = jb_pick_matching_entry(arr, cnt, event_conds,
+                                  is_kill ? b->last_directed_kill_idx : b->last_directed_death_idx);
     if (pick < 0)
         return;
 
@@ -1474,6 +1483,11 @@ void JB_QueueDirectedTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kil
     if (!jb_format_name_template(arr[pick].msg, nick, formatted, sizeof(formatted)))
         return;
 
+    if (is_kill)
+        b->last_directed_kill_idx = pick;
+    else
+        b->last_directed_death_idx = pick;
+
     strncpy(b->pending_chat_msg, formatted, JB_MAX_TAUNT_LEN - 1);
     b->pending_chat_msg[JB_MAX_TAUNT_LEN - 1] = '\0';
     b->pending_chat_is_gg = false;
@@ -1482,12 +1496,13 @@ void JB_QueueDirectedTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kil
     b->next_chat_time = level.time + 20.0f + (18.0f / (b->profile.chat_rate + 0.4f));
 }
 
-void JB_QueueRivalTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, float chance_mult)
+void JB_QueueRivalTauntEx(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill,
+                          unsigned short event_conds, float chance_mult)
 {
     jb_bot_t *b = JB_GetBot(bot_ent);
     char target_slug[32];
-    int matches[JB_MAX_RIVAL_TAUNTS];
-    int n_match = 0, i, pick;
+    int tagged[JB_MAX_RIVAL_TAUNTS], untagged[JB_MAX_RIVAL_TAUNTS];
+    int n_tag = 0, n_untag = 0, i, pick = -1;
     float prob;
 
     if (!b || !other_ent || !jb_chat || jb_chat->value <= 0 || !JB_BehavEnabled(JB_BEHAV_CHAT))
@@ -1506,24 +1521,52 @@ void JB_QueueRivalTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, 
         if (b->profile.rivals[i].is_kill == is_kill &&
             Q_stricmp(b->profile.rivals[i].target_slug, target_slug) == 0)
         {
-            matches[n_match++] = i;
+            unsigned short cm = b->profile.rivals[i].cond_mask;
+            if (cm != JB_TC_ANY)
+            {
+                if ((event_conds & cm) == cm)
+                    tagged[n_tag++] = i;
+            }
+            else
+            {
+                untagged[n_untag++] = i;
+            }
         }
     }
-    if (n_match <= 0)
+    if (n_tag <= 0 && n_untag <= 0)
         return;
 
     prob = (0.35f + (b->profile.chat_rate / 10.0f) * 0.35f) * chance_mult;
+    if (n_tag > 0)
+        prob *= 1.25f;
     if (prob > 0.75f) prob = 0.75f;
     if (random() > prob)
         return;
 
-    pick = matches[rand() % n_match];
+    {
+        const int *pool = (n_tag > 0) ? tagged : untagged;
+        int npool = (n_tag > 0) ? n_tag : n_untag;
+        int avail[JB_MAX_RIVAL_TAUNTS];
+        int na = 0;
+        for (i = 0; i < npool; i++)
+        {
+            if (pool[i] != b->last_rival_idx)
+                avail[na++] = pool[i];
+        }
+        pick = (na > 0) ? avail[rand() % na] : pool[rand() % npool];
+    }
+    b->last_rival_idx = pick;
     strncpy(b->pending_chat_msg, b->profile.rivals[pick].msg, JB_MAX_TAUNT_LEN - 1);
     b->pending_chat_msg[JB_MAX_TAUNT_LEN - 1] = '\0';
     b->pending_chat_is_gg = false;
     b->pending_chat_queued_at = level.time;
     b->pending_chat_time = level.time + 0.8f + random() * 1.2f;
     b->next_chat_time = level.time + 22.0f + (18.0f / (b->profile.chat_rate + 0.4f));
+}
+
+void JB_QueueRivalTaunt(edict_t *bot_ent, edict_t *other_ent, qboolean is_kill, float chance_mult)
+{
+    JB_QueueRivalTauntEx(bot_ent, other_ent, is_kill, JB_TC_ANY, chance_mult);
 }
 
 void JB_QueueGreetingReply(edict_t *bot_ent, float delay_sec)
