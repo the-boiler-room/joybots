@@ -3642,16 +3642,17 @@ int main(void)
     }
 
     /* =====================================================================
-     * TEST 45: JB_NavScanSight FOV Cone, Darkness Luminance Attenuation &
-     *          Per-Team / Per-Bot Item Knowledge Isolation
+     * TEST 45: JB_NavScanSight Static Map-Spawn Familiarity, Dropped-Item FOV &
+     *          Darkness Sight-Gating, Per-Team seen_empty_until & <=4 LOS Cap
      * ===================================================================== */
-    printf("\n=== UNIT TEST 45: ScanSight FOV Cone, Darkness Range & Team Item Isolation ===\n");
+    printf("\n=== UNIT TEST 45: ScanSight Static Familiarity, Dropped FOV/Darkness & Team Empty Timer ===\n");
     {
         edict_t *b1_ent = &mock_edicts[1];
         edict_t *b2_ent = &mock_edicts[2];
-        edict_t *it_front = &mock_edicts[12];
-        edict_t *it_back  = &mock_edicts[13];
-        edict_t *it_dark  = &mock_edicts[14];
+        edict_t *it_front_drop = &mock_edicts[12];
+        edict_t *it_back_drop  = &mock_edicts[13];
+        edict_t *it_dark_drop  = &mock_edicts[14];
+        edict_t *it_static_hmg = &mock_edicts[15];
         static jb_bot_t b1, b2;
         vec3_t dark_p = { 1000.0f, 0.0f, 24.0f };
         int ndark;
@@ -3662,7 +3663,7 @@ int main(void)
         memset(&b1, 0, sizeof(b1));
         memset(&b2, 0, sizeof(b2));
         g_edicts = mock_edicts;
-        globals.num_edicts = 20;
+        globals.num_edicts = 24;
         cvar_game.string = tmpdir;
         cvar_teamplay.value = 1.0f;
         mock_num_boxes = 0;
@@ -3670,60 +3671,121 @@ int main(void)
         b1_ent->inuse = true; b1_ent->health = 100; b1_ent->client = &mock_clients[0];
         b1_ent->viewheight = 22; mock_clients[0].pers.team = 1;
         VectorSet(b1_ent->s.origin, 0.0f, 0.0f, 24.0f);
-        b1.active = true; VectorSet(b1.cur_angles, 0.0f, 0.0f, 0.0f); /* Facing +X */
+        b1.active = true; b1.goal_item_idx = -1;
+        VectorSet(b1.cur_angles, 0.0f, 0.0f, 0.0f); /* Facing +X */
 
         b2_ent->inuse = true; b2_ent->health = 100; b2_ent->client = &mock_clients[1];
         b2_ent->viewheight = 22; mock_clients[1].pers.team = 2;
         VectorSet(b2_ent->s.origin, 0.0f, 500.0f, 24.0f);
-        b2.active = true; VectorSet(b2.cur_angles, 0.0f, 180.0f, 0.0f);
+        b2.active = true; b2.goal_item_idx = -1;
+        VectorSet(b2.cur_angles, 0.0f, 180.0f, 0.0f);
 
-        it_front->inuse = true; it_front->classname = "item_armor_jacket_heavy"; it_front->solid = SOLID_TRIGGER;
-        VectorSet(it_front->s.origin, 160.0f, 0.0f, 24.0f);
-        it_back->inuse = true;  it_back->classname = "item_health_lg"; it_back->solid = SOLID_TRIGGER;
-        VectorSet(it_back->s.origin, -160.0f, 0.0f, 24.0f);
-        it_dark->inuse = true;  it_dark->classname = "weapon_heavymachinegun"; it_dark->solid = SOLID_TRIGGER;
-        VectorCopy(dark_p, it_dark->s.origin);
+        /* Dropped items remain strictly sight-gated (FOV cone + darkness + per-team isolation) */
+        it_front_drop->inuse = true; it_front_drop->classname = "weapon_tommygun";
+        it_front_drop->solid = SOLID_TRIGGER; it_front_drop->spawnflags = DROPPED_PLAYER_ITEM;
+        VectorSet(it_front_drop->s.origin, 160.0f, 0.0f, 24.0f);
+
+        it_back_drop->inuse = true; it_back_drop->classname = "item_cashroll";
+        it_back_drop->solid = SOLID_TRIGGER; it_back_drop->spawnflags = DROPPED_ITEM;
+        VectorSet(it_back_drop->s.origin, -160.0f, 0.0f, 24.0f);
+
+        it_dark_drop->inuse = true; it_dark_drop->classname = "weapon_heavymachinegun";
+        it_dark_drop->solid = SOLID_TRIGGER; it_dark_drop->spawnflags = DROPPED_PLAYER_ITEM;
+        VectorCopy(dark_p, it_dark_drop->s.origin);
+
+        /* Static map HMG pad: location known at spawn, currently EMPTY (SOLID_NOT) behind bot's back! */
+        it_static_hmg->inuse = true; it_static_hmg->classname = "weapon_heavymachinegun";
+        it_static_hmg->solid = SOLID_NOT; it_static_hmg->spawnflags = 0;
+        VectorSet(it_static_hmg->s.origin, -180.0f, 0.0f, 24.0f);
 
         remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_sight_map.jbk");
         JB_NavLevelInit("unit_sight_map");
         ndark = JB_NavFindNearestNode(dark_p, 64.0f, false, NULL);
         if (ndark < 0)
             ndark = jb_nav_add_node(dark_p, JB_NODE_ITEM, JB_NF_VERIFIED);
-        JB_NavSetNodeLuminance(ndark, 8); /* Pitch dark alcove at 1000u (> 785u dark range, < 1450u lit range!) */
+        JB_NavSetNodeLuminance(ndark, 8); /* Pitch dark alcove at 1000u */
         jb_nav.has_bsp_lum = true;
         jb_nav.map_mean_lum = 128.0f;
 
-        jb_nav.num_items = 3;
+        jb_nav.num_items = 4;
         memset(jb_nav.items, 0, sizeof(jb_nav.items));
-        jb_nav.items[0].ent = it_front; jb_nav.items[0].kind = JB_ITEM_ARMOR_HEAVY; jb_nav.items[0].respawn_interval = 20.0f; jb_nav.items[0].nearest_node = -1;
-        strcpy(jb_nav.items[0].classname, it_front->classname); VectorCopy(it_front->s.origin, jb_nav.items[0].origin);
-        jb_nav.items[1].ent = it_back;  jb_nav.items[1].kind = JB_ITEM_HEALTH; jb_nav.items[1].respawn_interval = 20.0f; jb_nav.items[1].nearest_node = -1;
-        strcpy(jb_nav.items[1].classname, it_back->classname); VectorCopy(it_back->s.origin, jb_nav.items[1].origin);
-        jb_nav.items[2].ent = it_dark;  jb_nav.items[2].kind = JB_ITEM_HMG; jb_nav.items[2].respawn_interval = 30.0f; jb_nav.items[2].nearest_node = ndark;
-        strcpy(jb_nav.items[2].classname, it_dark->classname); VectorCopy(it_dark->s.origin, jb_nav.items[2].origin);
+        jb_nav.items[0].ent = it_front_drop; jb_nav.items[0].kind = JB_ITEM_WEAPON; jb_nav.items[0].respawn_interval = 20.0f; jb_nav.items[0].nearest_node = -1;
+        strcpy(jb_nav.items[0].classname, it_front_drop->classname); VectorCopy(it_front_drop->s.origin, jb_nav.items[0].origin);
+        jb_nav.items[1].ent = it_back_drop;  jb_nav.items[1].kind = JB_ITEM_CASH_LOOSE; jb_nav.items[1].respawn_interval = 0.0f; jb_nav.items[1].nearest_node = -1;
+        strcpy(jb_nav.items[1].classname, it_back_drop->classname); VectorCopy(it_back_drop->s.origin, jb_nav.items[1].origin);
+        jb_nav.items[2].ent = it_dark_drop;  jb_nav.items[2].kind = JB_ITEM_HMG; jb_nav.items[2].respawn_interval = 30.0f; jb_nav.items[2].nearest_node = ndark;
+        strcpy(jb_nav.items[2].classname, it_dark_drop->classname); VectorCopy(it_dark_drop->s.origin, jb_nav.items[2].origin);
+        jb_nav.items[3].ent = it_static_hmg; jb_nav.items[3].kind = JB_ITEM_HMG; jb_nav.items[3].respawn_interval = 30.0f; jb_nav.items[3].nearest_node = ndark;
+        strcpy(jb_nav.items[3].classname, it_static_hmg->classname); VectorCopy(it_static_hmg->s.origin, jb_nav.items[3].origin);
+
+        /* 45A: Static map HMG location known before sight, ZERO wallhack on its SOLID_NOT state! */
+        assert(JB_NavHasBotSeenItem(b1_ent, &b1, 3));
+        assert(JB_NavIsItemAvailableForBot(b1_ent, &b1, 3, NULL)); /* Never peeks SOLID_NOT unseen! */
+        assert(!JB_NavHasBotSeenItem(b1_ent, &b1, 0)); /* Dropped weapon unseen until spotted! */
 
         level.time = 200.0f;
         JB_NavScanSight(b1_ent, &b1);
 
-        /* Front item seen, behind-back item NOT seen (no 360 deg magic!), dark 460u item NOT seen! */
+        /* Front dropped item seen, behind-back dropped item NOT seen, dark 1000u drop NOT seen! */
         assert(JB_NavHasBotSeenItem(b1_ent, &b1, 0));
         assert(!JB_NavHasBotSeenItem(b1_ent, &b1, 1));
         assert(!JB_NavHasBotSeenItem(b1_ent, &b1, 2));
-        /* Team 2 has NOT seen item 0 -> strict per-team isolation! */
+        /* Team 2 has NOT seen dropped item 0 -> strict per-team isolation! */
         assert(!JB_NavHasBotSeenItem(b2_ent, &b2, 0));
+        /* Static HMG pad behind bot's back is STILL assumed available (zero 360-deg empty peek!) */
+        assert(JB_NavIsItemAvailableForBot(b1_ent, &b1, 3, NULL));
 
-        /* Brighten node at 1000u -> now spotted in daylight after scan throttle interval! */
+        /* Brighten node at 1000u -> now spotted in daylight after 0.30s scan throttle interval! */
         JB_NavSetNodeLuminance(ndark, 220);
-        level.time += 0.30f;
+        level.time += 0.32f;
         JB_NavScanSight(b1_ent, &b1);
         assert(JB_NavHasBotSeenItem(b1_ent, &b1, 2));
 
-        /* Team 1 picks up item 0 -> Team 1 knows it's unavailable + respawn time; Team 2 has no cross-team leak! */
-        JB_NavNoteItemPickup(it_front, b1_ent);
-        assert(!JB_NavIsItemAvailableForBot(b1_ent, &b1, 0, &nxt_sp) && nxt_sp > 215.0f);
-        assert(JB_NavIsItemAvailableForBot(b2_ent, &b2, 0, NULL));
+        /* Turn bot around to look directly at empty static HMG pad (-X): records 12-20s seen_empty_until for Team 1 ONLY! */
+        VectorSet(b1.cur_angles, 0.0f, 180.0f, 0.0f);
+        level.time += 0.32f;
+        JB_NavScanSight(b1_ent, &b1);
+        assert(!JB_NavIsItemAvailableForBot(b1_ent, &b1, 3, &nxt_sp));
+        assert(nxt_sp >= level.time + 12.0f && nxt_sp <= level.time + 20.5f);
+        assert(JB_NavIsItemAvailableForBot(b2_ent, &b2, 3, NULL)); /* Zero leak to Team 2! */
 
-        printf("  45 ScanSight (FOV cone, darkness range attenuation & per-team item isolation): OK!\n");
+        /* After seen_empty_until expires -> Team 1 assumes it may have respawned! */
+        level.time = nxt_sp + 0.1f;
+        assert(JB_NavIsItemAvailableForBot(b1_ent, &b1, 3, NULL));
+
+        /* 45B: Round-robin <= 4 LOS traces per scan cap on item-dense maps */
+        {
+            int k;
+            mock_trace_override = t43_trace;
+            g_t43_mode = 0;
+            jb_nav.num_items = 10;
+            memset(jb_nav.items, 0, sizeof(jb_nav.items));
+            memset(b1.item_seen, 0, sizeof(b1.item_seen));
+            VectorSet(b1.cur_angles, 0.0f, 0.0f, 0.0f);
+            for (k = 0; k < 10; k++)
+            {
+                edict_t *ie = &mock_edicts[10 + k];
+                memset(ie, 0, sizeof(*ie));
+                ie->inuse = true; ie->classname = "weapon_shotgun"; ie->solid = SOLID_NOT;
+                VectorSet(ie->s.origin, 180.0f + (float)k * 12.0f, 0.0f, 24.0f);
+                jb_nav.items[k].ent = ie; jb_nav.items[k].kind = JB_ITEM_WEAPON;
+                jb_nav.items[k].respawn_interval = 30.0f; jb_nav.items[k].nearest_node = ndark;
+                strcpy(jb_nav.items[k].classname, ie->classname);
+                VectorCopy(ie->s.origin, jb_nav.items[k].origin);
+            }
+            level.time += 0.35f;
+            g_t43_trace_count = 0;
+            JB_NavScanSight(b1_ent, &b1);
+            assert(g_t43_trace_count <= 4);
+            /* Immediate second call within 0.30s executes 0 traces! */
+            level.time += 0.10f;
+            g_t43_trace_count = 0;
+            JB_NavScanSight(b1_ent, &b1);
+            assert(g_t43_trace_count == 0);
+            mock_trace_override = NULL;
+        }
+
+        printf("  45 ScanSight (static familiarity, dropped FOV/darkness, team 12-20s empty timer, <=4 LOS cap): OK!\n");
     }
 
     /* =====================================================================
@@ -4069,15 +4131,30 @@ int main(void)
         assert(launched == 1);
         assert(sb.strafe_jump_until > level.time);
 
-        /* Once airborne during strafe-jump: holds diagonal W+A/D air-accel & smooth yaw lead */
+        /* Once airborne during strafe-jump: emits exact Kingpin PM_AirAccelerate wishdir (dot(vel,wish) < 30!)
+         * at BOTH 40 Hz and 10 Hz with smooth yaw lead! */
         bot_e->groundentity = NULL;
         level.time += 0.05f;
         bot_e->s.origin[0] += 14.5f;
         memset(&ucmd, 0, sizeof(ucmd));
         JB_NavSteer(bot_e, &sb, 0.025f, far_goal, true, &ucmd, wm);
-        assert(ucmd.forwardmove == 320 && abs(ucmd.sidemove) == 320 && ucmd.upmove == 0);
+        assert(abs(ucmd.sidemove) >= 280 && ucmd.upmove == 0);
         assert(fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) > 5.0f &&
                fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) < 25.0f);
+        {
+            vec3_t wv;
+            float wlen, cur_spd;
+            /* cur_angles=(0,0,0): fwd=(+1,0,0), right=(0,-1,0) */
+            VectorSet(wv, (float)ucmd.forwardmove, -(float)ucmd.sidemove, 0.0f);
+            wlen = VectorNormalize(wv);
+            assert(wlen >= 280.0f);
+            cur_spd = DotProduct(bot_e->velocity, wv);
+            assert(cur_spd >= 0.0f && cur_spd < 29.0f); /* PM_AirAccelerate GUARANTEED addspeed > 0 at 40 Hz! */
+        }
+        /* Same check at 10 Hz (dt=0.10f): u_targ == 0 -> pure ~90 deg side strafe for full +9 u/s/hop! */
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &sb, 0.10f, far_goal, true, &ucmd, wm);
+        assert(abs(ucmd.sidemove) >= 310 && abs(ucmd.forwardmove) <= 15 && ucmd.upmove == 0);
 
         /* Combat enemy present: NEVER triggers open-corridor strafe-jump spam */
         bot_e->groundentity = &g_t40_world_ent;
@@ -4297,8 +4374,200 @@ int main(void)
         printf("  51 Macro/buffer safety (240-node bridge_unlinked_ladders + 16 ladder water_exits -> exact 32 pts): OK!\n");
     }
 
+    /* =====================================================================
+     * TEST 52: Phase 2D-nav — Rim-Hover Escape (groundentity==NULL), Hurt-Box
+     *          Feeler-Cache Bypass, Imminent Crusher func_timer & >=320u Box-Trap Escape
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 52: Phase 2D-nav Rim-Hover, Hurt-Box Cache Bypass, Crusher Timer & Box-Escape ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *hurt_e = &mock_edicts[15];
+        edict_t *crush_e = &mock_edicts[16];
+        edict_t *timer_e = &mock_edicts[17];
+        static jb_bot_t b2d;
+        usercmd_t ucmd;
+        vec3_t wm, wish_d, goal_far = { 1200.0f, 0.0f, 24.0f };
+        int tick, n_r0, n_r1, n_r2, n_h1, n_h2, n_h3;
+        float spd_io;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&b2d, 0, sizeof(b2d));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 24;
+        mock_num_boxes = 0;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 0.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        VectorSet(bot_e->mins, -16, -16, -24); VectorSet(bot_e->maxs, 16, 16, 48);
+        b2d.active = true; b2d.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&b2d);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2d_map.jbk");
+        JB_NavLevelInit("unit_p2d_map");
+
+        /* 52A: dm_rama_b1 z=95.9 vertical push-pad rim hover (groundentity == NULL, spd2d < 22, |vz| < 25) */
+        n_r0 = jb_nav_add_node(tv(803.0f, -60.0f, 96.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        VectorSet(bot_e->s.origin, 803.0f, -60.0f, 96.0f);
+        VectorSet(bot_e->velocity, 4.0f, 3.0f, 8.0f);
+        bot_e->groundentity = NULL;
+        b2d.cur_node = n_r0;
+        level.time = 800.0f;
+        b2d.push_pad_time = 799.2f;
+        b2d.push_pad_start_time = 799.2f;
+        b2d.push_pad_vertical = true;
+        VectorCopy(bot_e->s.origin, b2d.stuck_ref_pos);
+        b2d.stuck_ref_time = level.time;
+        for (tick = 0; tick < 36; tick++)
+        {
+            level.time += 0.025f;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(bot_e, &b2d, 0.025f, tv(950.0f, -60.0f, 96.0f), true, &ucmd, wm);
+        }
+        assert(b2d.push_pad_time == 0.0f);          /* Stale vertical push_pad_time cleared! */
+        assert(JB_NavIsTaboo(&b2d, n_r0));          /* Wedged rim node tabooed! */
+        assert(b2d.total_stuck_recoveries >= 1);    /* Stage 2/3 rim-wedge recovery triggered despite groundentity==NULL! */
+
+        /* 52B: Hurt-box bypasses 40 Hz feeler cache; open cruise far from hurt/door/mover extends cache to 0.15s / 44u */
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(&b2d, 0, sizeof(b2d));
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->mins, -16, -16, -24); VectorSet(bot_e->maxs, 16, 16, 48);
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, 24.0f);
+        VectorSet(bot_e->velocity, 260.0f, 0.0f, 0.0f);
+        b2d.active = true; b2d.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&b2d);
+
+        /* Place START_OFF laser hurt-box at x=[500..540] (far from x=0!) + fast overhead crusher at x=[900..1020] driven by func_timer */
+        hurt_e->inuse = true; hurt_e->classname = "trigger_hurt"; hurt_e->solid = SOLID_NOT; hurt_e->dmg = 45;
+        VectorSet(hurt_e->absmin, 500, -100, 12); VectorSet(hurt_e->absmax, 540, 100, 64);
+        crush_e->inuse = true; crush_e->classname = "func_door"; crush_e->solid = SOLID_BSP;
+        crush_e->targetname = "crusher1_W"; crush_e->dmg = 999; crush_e->speed = 270.0f;
+        VectorSet(crush_e->movedir, 0, 0, -1); crush_e->moveinfo.state = STATE_BOTTOM;
+        VectorSet(crush_e->absmin, 900, -80, 180); VectorSet(crush_e->absmax, 1020, 80, 240);
+        timer_e->inuse = true; timer_e->classname = "func_timer"; timer_e->target = "crusher1_W";
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2d_map.jbk");
+        JB_NavLevelInit("unit_p2d_map");
+        JB_NavLinkLiveItems();
+        jb_rebuild_ent_caches();
+        jb_nav_reset_runtime_caches();
+        jb_rebuild_ladder_pts(true);
+
+        /* Far from hurt-box & mover: 0.13s / 38u step hits extended 0.15s / 44u feeler cache (0 feeler traces!) */
+        mock_trace_override = t43_trace;
+        g_t43_mode = 0;
+        level.time = 820.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2d, 0.025f, goal_far, true, &ucmd, wm);
+        level.time = 820.13f;
+        bot_e->s.origin[0] = 38.0f;
+        g_t43_trace_count = 0;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2d, 0.025f, goal_far, true, &ucmd, wm);
+        assert(g_t43_trace_count == 0);
+
+        /* Within 160u of START_OFF laser hurt-box: feeler cache bypassed immediately & instant brake when laser pulses ON! */
+        VectorSet(bot_e->s.origin, 465.0f, 0.0f, 24.0f);
+        level.time = 821.00f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2d, 0.025f, goal_far, true, &ucmd, wm);
+        assert(ucmd.forwardmove > 200);
+        hurt_e->solid = SOLID_TRIGGER; /* Laser flashes ON 25ms later! */
+        level.time = 821.025f;
+        g_t43_trace_count = 0;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2d, 0.025f, goal_far, true, &ucmd, wm);
+        assert(g_t43_trace_count > 0);      /* Feeler cache bypassed near hurt-box! */
+        assert(ucmd.forwardmove <= 0);      /* Instant brake/back-out before entering laser! */
+        mock_trace_override = NULL;
+
+        /* Imminent func_timer firing in 0.50s triggers JB_NavAvoidCrusher BEFORE crusher1_W starts moving! */
+        timer_e->nextthink = level.time + 0.50f;
+        VectorSet(bot_e->s.origin, 960.0f, 0.0f, 24.0f); /* Underneath poised crusher */
+        VectorSet(wish_d, 1.0f, 0.0f, 0.0f);
+        spd_io = 320.0f;
+        assert(JB_NavAvoidCrusher(bot_e, &b2d, wish_d, &spd_io));
+        assert(spd_io >= 395.0f); /* Sprints out proactively! */
+
+        VectorSet(bot_e->s.origin, 835.0f, 0.0f, 24.0f); /* Approaching footprint */
+        VectorSet(wish_d, 1.0f, 0.0f, 0.0f);
+        spd_io = 320.0f;
+        assert(JB_NavAvoidCrusher(bot_e, &b2d, wish_d, &spd_io));
+        assert(spd_io <= 170.0f); /* Pauses outside before piston slams! */
+
+        /* 52C: >220 u/s corridor NODE_LOOP suppressed; tight-room NODE_LOOP commits >=320u 3.25s escape! */
+        memset(&b2d, 0, sizeof(b2d));
+        b2d.active = true; b2d.profile.move_pace = 1.0f;
+        jb_nav_reset_runtime_caches();
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2d_esc.jbk");
+        JB_NavLevelInit("unit_p2d_esc");
+        n_r0 = jb_nav_add_node(tv(  0,   0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_r1 = jb_nav_add_node(tv( 70,   0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_r2 = jb_nav_add_node(tv( 70,  70, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_h1 = jb_nav_add_node(tv(210,   0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_h2 = jb_nav_add_node(tv(400,   0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_h3 = jb_nav_add_node(tv(560,   0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        jb_nav_add_edge(n_r0, n_r1, JB_EDGE_WALK, false); jb_nav_add_edge(n_r1, n_r0, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n_r1, n_r2, JB_EDGE_WALK, false); jb_nav_add_edge(n_r2, n_r1, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n_r2, n_r0, JB_EDGE_WALK, false); jb_nav_add_edge(n_r0, n_r2, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n_r1, n_h1, JB_EDGE_WALK, false); jb_nav_add_edge(n_h1, n_r1, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n_h1, n_h2, JB_EDGE_WALK, false); jb_nav_add_edge(n_h2, n_h1, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n_h2, n_h3, JB_EDGE_WALK, false); jb_nav_add_edge(n_h3, n_h2, JB_EDGE_WALK, false);
+
+        /* Fast >220 u/s corridor loop over >=220u span (n_r0 <-> n_h1 = 210u, n_h2 = 400u) -> NO false NODE_LOOP! */
+        level.time = 840.0f;
+        VectorSet(bot_e->velocity, 285.0f, 0.0f, 0.0f);
+        VectorSet(b2d.goal_pos, 560.0f, 0.0f, 24.0f);
+        {
+            int fast_seq[6];
+            fast_seq[0] = n_r0; fast_seq[1] = n_h1; fast_seq[2] = n_h2;
+            fast_seq[3] = n_r0; fast_seq[4] = n_h1; fast_seq[5] = n_h2;
+            for (tick = 0; tick < 6; tick++)
+            {
+                level.time += 0.35f;
+                b2d.cur_node = fast_seq[tick];
+                VectorCopy(jb_nav.nodes[fast_seq[tick]].origin, bot_e->s.origin);
+                jb_update_stuck_ex(bot_e, &b2d, 0.025f, true, false, 0.0f, 320.0f);
+            }
+            assert(b2d.total_stuck_recoveries == 0 && b2d.stuck_seconds == 0.0f);
+        }
+
+        /* Tight-room loop (n_r0, n_r1, n_r2 inside 99u box at 90 u/s) -> taboos cluster & commits >=320u escape! */
+        JB_NavResetBoxTrap(&b2d, tv(0, 0, 24));
+        VectorSet(bot_e->velocity, 90.0f, 0.0f, 0.0f);
+        VectorSet(b2d.goal_pos, 35.0f, 35.0f, 24.0f); /* Goal stuck inside dead-end room! */
+        {
+            int room_seq[6];
+            room_seq[0] = n_r0; room_seq[1] = n_r1; room_seq[2] = n_r2;
+            room_seq[3] = n_r0; room_seq[4] = n_r1; room_seq[5] = n_r2;
+            for (tick = 0; tick < 6; tick++)
+            {
+                level.time += 0.40f;
+                b2d.cur_node = room_seq[tick];
+                VectorCopy(jb_nav.nodes[room_seq[tick]].origin, bot_e->s.origin);
+                jb_update_stuck_ex(bot_e, &b2d, 0.025f, true, false, 0.0f, 320.0f);
+            }
+            assert(b2d.total_stuck_recoveries >= 1);
+            assert(JB_NavIsTaboo(&b2d, n_r0) && JB_NavIsTaboo(&b2d, n_r1) && JB_NavIsTaboo(&b2d, n_r2));
+            assert(jb_nav_escape[0].until > level.time + 2.8f);
+            assert(jb_dist2d(jb_nav_escape[0].escape_pos, jb_nav_escape[0].trap_center) >= 320.0f);
+            /* Next JB_NavSteer overrides a snap-back goal inside room (0,0,24) and routes OUT (+X toward hallway)! */
+            VectorCopy(jb_nav.nodes[n_r1].origin, bot_e->s.origin);
+            VectorSet(b2d.cur_angles, 0.0f, 0.0f, 0.0f);
+            level.time += 0.10f;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(bot_e, &b2d, 0.025f, tv(0.0f, 0.0f, 24.0f), true, &ucmd, wm);
+            assert(wm[0] > 0.75f); /* Routed +X OUT of room despite desired_pos=(0,0,24) behind bot! */
+        }
+
+        printf("  52 Phase 2D-nav (rim-hover escape, hurt-box cache bypass, crusher func_timer, >=320u box-escape): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 51 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C UNIT TESTS PASSED!\n");
+    printf("\nALL 52 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D UNIT TESTS PASSED!\n");
     return 0;
 }
