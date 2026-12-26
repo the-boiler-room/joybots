@@ -4248,8 +4248,57 @@ int main(void)
         printf("  50 Phase 2C (crouch-vent 0-stall, NODE_LOOP reset, lasers/acid/crusher, 0-trace dry/ladder skips): OK!\n");
     }
 
+    /* =====================================================================
+     * TEST 51: Stack/Buffer-Safety Regression for jb_rebuild_ladder_pts &
+     *          jb_nav_bridge_unlinked_ladders (>160 spaced nodes & water exits)
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 51: Ladder Bridger & Ladder-Pts Bounds / Macro-Safety Regression ===\n");
+    {
+        int ni, wi;
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_bufsafe_map.jbk");
+        cvar_game.string = tmpdir;
+        mock_num_boxes = 0;
+        JB_NavLevelInit("unit_bufsafe_map");
+        VectorSet(jb_nav.bounds_min, -4000.0f, -4000.0f, -128.0f);
+        VectorSet(jb_nav.bounds_max,  4000.0f,  4000.0f,  256.0f);
+        jb_grid_rebuild();
+
+        /* Seed 240 widely spaced (>160u apart) nodes so Pass A (cap 160) & Pass B (cap 120) both saturate! */
+        for (ni = 0; ni < 240; ni++)
+        {
+            vec3_t np;
+            VectorSet(np, -2000.0f + (float)(ni % 16) * 200.0f, -2000.0f + (float)(ni / 16) * 200.0f, 24.0f);
+            jb_nav_add_node(np, JB_NODE_WALK, JB_NF_VERIFIED);
+        }
+        assert(jb_nav.num_nodes >= 240);
+
+        /* Exercise jb_nav_bridge_unlinked_ladders & jb_nav_bridge_water_exits across >160 nodes (zero overflow!) */
+        jb_nav_bridge_unlinked_ladders();
+        jb_nav_bridge_water_exits();
+
+        /* Populate 16 water_exits ladder entries and verify EXACT +2 index increment & coordinate parity! */
+        jb_nav.num_water_exits = 16;
+        memset(jb_nav.water_exits, 0, sizeof(jb_nav.water_exits));
+        for (wi = 0; wi < 16; wi++)
+        {
+            jb_nav.water_exits[wi].is_ladder = true;
+            VectorSet(jb_nav.water_exits[wi].entry_pos, 100.0f + (float)wi * 10.0f, 20.0f, -16.0f);
+            VectorSet(jb_nav.water_exits[wi].top_pos,   100.0f + (float)wi * 10.0f, 20.0f,  64.0f);
+        }
+        jb_rebuild_ladder_pts(true);
+        assert(jb_num_ladder_pts == 32); /* Exactly 2 per ladder exit (NOT 6 from 3x macro eval!) */
+        for (wi = 0; wi < 16; wi++)
+        {
+            assert(fabsf(jb_ladder_pts[wi * 2][0]     - (100.0f + (float)wi * 10.0f)) < 0.01f);
+            assert(fabsf(jb_ladder_pts[wi * 2][2]     - (-16.0f)) < 0.01f);
+            assert(fabsf(jb_ladder_pts[wi * 2 + 1][0] - (100.0f + (float)wi * 10.0f)) < 0.01f);
+            assert(fabsf(jb_ladder_pts[wi * 2 + 1][2] - (64.0f)) < 0.01f);
+        }
+        printf("  51 Macro/buffer safety (240-node bridge_unlinked_ladders + 16 ladder water_exits -> exact 32 pts): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 50 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C UNIT TESTS PASSED!\n");
+    printf("\nALL 51 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C UNIT TESTS PASSED!\n");
     return 0;
 }

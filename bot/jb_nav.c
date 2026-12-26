@@ -194,12 +194,20 @@ static void jb_rebuild_ladder_pts(qboolean scanned)
             }
         }
     }
-    for (i = 0; i < jb_nav.num_water_exits && jb_num_ladder_pts + 1 < JB_MAX_LADDER_PTS; i++)
+    for (i = 0; i < jb_nav.num_water_exits && jb_num_ladder_pts < JB_MAX_LADDER_PTS; i++)
     {
         if (jb_nav.water_exits[i].is_ladder)
         {
-            VectorCopy(jb_nav.water_exits[i].entry_pos, jb_ladder_pts[jb_num_ladder_pts++]);
-            VectorCopy(jb_nav.water_exits[i].top_pos, jb_ladder_pts[jb_num_ladder_pts++]);
+            if (jb_num_ladder_pts < JB_MAX_LADDER_PTS)
+            {
+                VectorCopy(jb_nav.water_exits[i].entry_pos, jb_ladder_pts[jb_num_ladder_pts]);
+                jb_num_ladder_pts++;
+            }
+            if (jb_num_ladder_pts < JB_MAX_LADDER_PTS)
+            {
+                VectorCopy(jb_nav.water_exits[i].top_pos, jb_ladder_pts[jb_num_ladder_pts]);
+                jb_num_ladder_pts++;
+            }
         }
     }
 }
@@ -9231,7 +9239,10 @@ static void jb_nav_bridge_water_exits(void)
             if (dup_p)
                 continue;
             if (num_probed_rim < 128)
-                VectorCopy(jb_nav.nodes[j].origin, probed_rim[num_probed_rim++]);
+            {
+                VectorCopy(jb_nav.nodes[j].origin, probed_rim[num_probed_rim]);
+                num_probed_rim++;
+            }
             for (d = 0; d < 4 && added_rim < 12; d++)
             {
                 for (ri = 0; ri < 2 && added_rim < 12; ri++)
@@ -10256,7 +10267,11 @@ static void jb_nav_bridge_unlinked_ladders(void)
         }
         if (dup_p)
             continue;
-        VectorCopy(jb_nav.nodes[i].origin, probed[num_probed++]);
+        if (num_probed < 160)
+        {
+            VectorCopy(jb_nav.nodes[i].origin, probed[num_probed]);
+            num_probed++;
+        }
 
         for (d = 0; d < 8 && added < 36; d++)
         {
@@ -10312,7 +10327,11 @@ static void jb_nav_bridge_unlinked_ladders(void)
             }
             if (dup_p)
                 continue;
-            VectorCopy(jb_nav.nodes[i].origin, probed[num_probed++]);
+            if (num_probed < 160)
+            {
+                VectorCopy(jb_nav.nodes[i].origin, probed[num_probed]);
+                num_probed++;
+            }
 
             for (d8 = 0; d8 < 8 && added < 48; d8++)
             {
