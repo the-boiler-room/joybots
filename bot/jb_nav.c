@@ -16381,7 +16381,7 @@ skip_water_exit_ctrl:
                 best_yaw = fc->best_yaw;
                 best_score = fc->best_score;
                 center_ok = fc->center_ok;
-                need_crouch_pass = fc->need_crouch_pass;
+                need_crouch_pass = (need_crouch_pass || fc->need_crouch_pass) ? true : false;
                 if (need_crouch_pass)
                     b->crouch_until = level.time + 0.35f;
                 cached_center_push = fc->center_push;
