@@ -3474,6 +3474,7 @@ int main(void)
         assert(JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
 
         /* 43B: Submerged-to-submerged across air bridge into OPAQUE water -> MUST block sight! */
+        jb_nav.has_opaque_water = true;
         g_t43_mode = 3;
         VectorSet(a, 20.0f, 0.0f, 24.0f);
         VectorSet(b_pt, 260.0f, 0.0f, 24.0f);
@@ -3694,11 +3695,11 @@ int main(void)
 
         jb_nav.num_items = 3;
         memset(jb_nav.items, 0, sizeof(jb_nav.items));
-        jb_nav.items[0].ent = it_front; jb_nav.items[0].kind = JB_ITEM_ARMOR_HEAVY; jb_nav.items[0].respawn_interval = 20.0f;
+        jb_nav.items[0].ent = it_front; jb_nav.items[0].kind = JB_ITEM_ARMOR_HEAVY; jb_nav.items[0].respawn_interval = 20.0f; jb_nav.items[0].nearest_node = -1;
         strcpy(jb_nav.items[0].classname, it_front->classname); VectorCopy(it_front->s.origin, jb_nav.items[0].origin);
-        jb_nav.items[1].ent = it_back;  jb_nav.items[1].kind = JB_ITEM_HEALTH; jb_nav.items[1].respawn_interval = 20.0f;
+        jb_nav.items[1].ent = it_back;  jb_nav.items[1].kind = JB_ITEM_HEALTH; jb_nav.items[1].respawn_interval = 20.0f; jb_nav.items[1].nearest_node = -1;
         strcpy(jb_nav.items[1].classname, it_back->classname); VectorCopy(it_back->s.origin, jb_nav.items[1].origin);
-        jb_nav.items[2].ent = it_dark;  jb_nav.items[2].kind = JB_ITEM_HMG; jb_nav.items[2].respawn_interval = 30.0f;
+        jb_nav.items[2].ent = it_dark;  jb_nav.items[2].kind = JB_ITEM_HMG; jb_nav.items[2].respawn_interval = 30.0f; jb_nav.items[2].nearest_node = ndark;
         strcpy(jb_nav.items[2].classname, it_dark->classname); VectorCopy(it_dark->s.origin, jb_nav.items[2].origin);
 
         level.time = 200.0f;
@@ -3711,8 +3712,9 @@ int main(void)
         /* Team 2 has NOT seen item 0 -> strict per-team isolation! */
         assert(!JB_NavHasBotSeenItem(b2_ent, &b2, 0));
 
-        /* Brighten node at 460u -> now spotted in daylight! */
+        /* Brighten node at 1000u -> now spotted in daylight after scan throttle interval! */
         JB_NavSetNodeLuminance(ndark, 220);
+        level.time += 0.30f;
         JB_NavScanSight(b1_ent, &b1);
         assert(JB_NavHasBotSeenItem(b1_ent, &b1, 2));
 
@@ -4094,8 +4096,160 @@ int main(void)
         printf("  49 Open-corridor strafe-jump rhythm (grounded launch, air W+A/D arc, combat suppression): OK!\n");
     }
 
+    /* =====================================================================
+     * TEST 50: Phase 2C Stuck-Accounting Fixes, Horizontal Lasers,
+     *          Non-Safe Ceiling Crushers & 0-Opaque-Water / 0-Ladder O(1) Skips
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 50: Phase 2C Stuck Accounting, Map Traps & O(1) Fast-Paths ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *en_e = &mock_edicts[2];
+        edict_t *laser_hi = &mock_edicts[15];
+        edict_t *laser_full = &mock_edicts[16];
+        edict_t *acid_e = &mock_edicts[17];
+        edict_t *crush_e = &mock_edicts[18];
+        static jb_bot_t p2c_b;
+        usercmd_t ucmd;
+        vec3_t wm, wish_d, goal_p = { 400.0f, 0.0f, 24.0f };
+        int tick, n0, n1;
+        float spd_io;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&p2c_b, 0, sizeof(p2c_b));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 24;
+        mock_num_boxes = 0;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 0.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->mins, -16, -16, -24); VectorSet(bot_e->maxs, 16, 16, 24);
+        VectorSet(bot_e->s.origin, 0.0f, 200.0f, 24.0f);
+        VectorSet(bot_e->velocity, 70.0f, 0.0f, 0.0f);
+        mock_clients[0].ps.pmove.pm_flags = PMF_DUCKED;
+        p2c_b.active = true; p2c_b.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&p2c_b);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2c_map.jbk");
+        JB_NavLevelInit("unit_p2c_map");
+
+        /* 50A: Crouched vent crawl at 70 u/s (40 Hz for 3.0s) MUST record 0.0s stuck_seconds! */
+        level.time = 700.0f;
+        VectorCopy(bot_e->s.origin, p2c_b.stuck_ref_pos);
+        p2c_b.stuck_ref_time = level.time;
+        for (tick = 0; tick < 120; tick++)
+        {
+            level.time += 0.025f;
+            bot_e->s.origin[0] += 1.75f; /* 70 u/s crouched crawl */
+            p2c_b.crouch_until = level.time + 0.35f;
+            jb_update_stuck_ex(bot_e, &p2c_b, 0.025f, true, false, 0.0f, 180.0f);
+        }
+        assert(p2c_b.stuck_seconds == 0.0f);
+        assert(p2c_b.total_stuck_recoveries == 0);
+
+        /* 50B: JB_NavResetBoxTrap clears recent_node_count & mid-duel NODE_LOOP is suppressed! */
+        p2c_b.recent_node_count = 6;
+        p2c_b.recent_node_head = 6;
+        JB_NavResetBoxTrap(&p2c_b, bot_e->s.origin);
+        assert(p2c_b.recent_node_count == 0 && p2c_b.recent_node_head == 0);
+
+        n0 = jb_nav_add_node(tv(0, 200, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        n1 = jb_nav_add_node(tv(80, 200, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+        mock_clients[0].ps.pmove.pm_flags = 0;
+        VectorSet(bot_e->velocity, 300.0f, 0.0f, 0.0f);
+        en_e->inuse = true; en_e->health = 100;
+        VectorSet(en_e->s.origin, 300.0f, 200.0f, 24.0f);
+        p2c_b.enemy = en_e;
+        p2c_b.enemy_seen_time = level.time;
+        p2c_b.enemy_lost_time = 0.20f; /* Enemy briefly ducked behind pillar */
+        for (tick = 0; tick < 10; tick++)
+        {
+            level.time += 0.25f;
+            p2c_b.enemy_seen_time = level.time - 0.25f;
+            p2c_b.cur_node = (tick & 1) ? n1 : n0;
+            bot_e->s.origin[0] = (tick & 1) ? 80.0f : 0.0f;
+            jb_update_stuck_ex(bot_e, &p2c_b, 0.025f, true, false, 0.0f, 320.0f);
+        }
+        assert(p2c_b.stuck_seconds == 0.0f && p2c_b.total_stuck_recoveries == 0);
+        p2c_b.enemy = NULL;
+
+        /* 50C: Toggled START_OFF horizontal lasers (crouchable vs full-height), dmg=12 acid & dmg=999 crusher */
+        laser_hi->inuse = true; laser_hi->classname = "trigger_hurt"; laser_hi->solid = SOLID_NOT; laser_hi->dmg = 45;
+        VectorSet(laser_hi->absmin, 40, -100, 52); VectorSet(laser_hi->absmax, 80, 100, 62);
+        laser_full->inuse = true; laser_full->classname = "trigger_hurt"; laser_full->solid = SOLID_NOT; laser_full->dmg = 45;
+        VectorSet(laser_full->absmin, 160, -100, 16); VectorSet(laser_full->absmax, 200, 100, 58);
+        acid_e->inuse = true; acid_e->classname = "trigger_hurt"; acid_e->solid = SOLID_TRIGGER; acid_e->dmg = 12;
+        VectorSet(acid_e->absmin, 280, -60, 0); VectorSet(acid_e->absmax, 340, 60, 120);
+        crush_e->inuse = true; crush_e->classname = "func_door"; crush_e->solid = SOLID_BSP; crush_e->dmg = 999;
+        VectorSet(crush_e->movedir, 0, 0, -1); crush_e->moveinfo.state = STATE_UP;
+        VectorSet(crush_e->absmin, 500, -80, 210); VectorSet(crush_e->absmax, 620, 80, 260);
+
+        JB_NavLinkLiveItems();
+        assert(jb_num_hurt_boxes >= 3);
+        /* While START_OFF (SOLID_NOT), lasers are NOT hazards; dmg=12 acid IS a hazard! */
+        assert(!JB_NavPointInHazardPush(tv(60, 0, 24)));
+        assert(!JB_NavPointInHazardPush(tv(180, 0, 24)));
+        assert(JB_NavPointInHazardPush(tv(310, 0, 24)));
+
+        /* Toggle both lasers ON (SOLID_TRIGGER) */
+        laser_hi->solid = SOLID_TRIGGER;
+        laser_full->solid = SOLID_TRIGGER;
+        assert(jb_point_hurt_hazard(tv(60, 0, 24)) == 1);   /* Crouchable head-height beam! */
+        assert(jb_point_hurt_hazard(tv(180, 0, 24)) == 2);  /* Impassable full-height laser! */
+        assert(!JB_NavPointInHazardPush(tv(60, 0, 24)));
+        assert(JB_NavPointInHazardPush(tv(180, 0, 24)));
+
+        /* Bot approaching crouchable head-height laser automatically ducks under it! */
+        VectorSet(bot_e->s.origin, 10.0f, 0.0f, 24.0f);
+        VectorSet(bot_e->maxs, 16, 16, 48);
+        VectorSet(p2c_b.cur_angles, 0.0f, 0.0f, 0.0f);
+        p2c_b.crouch_until = 0.0f;
+        level.time += 0.5f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &p2c_b, 0.025f, goal_p, true, &ucmd, wm);
+        assert(ucmd.upmove <= -200);
+
+        /* Non-safe dmg=999 ceiling crusher 200u overhead: sprint out when underneath, stop when approaching! */
+        VectorSet(bot_e->s.origin, 560.0f, 0.0f, 24.0f);
+        VectorSet(wish_d, 1.0f, 0.0f, 0.0f);
+        spd_io = 320.0f;
+        assert(JB_NavAvoidCrusher(bot_e, &p2c_b, wish_d, &spd_io));
+        assert(spd_io >= 395.0f);
+
+        VectorSet(bot_e->s.origin, 420.0f, 0.0f, 24.0f); /* 80u outside footprint approaching +X */
+        VectorSet(wish_d, 1.0f, 0.0f, 0.0f);
+        spd_io = 320.0f;
+        assert(JB_NavAvoidCrusher(bot_e, &p2c_b, wish_d, &spd_io));
+        assert(spd_io <= 170.0f); /* Stops or steps back cleanly! */
+
+        /* 50D: O(1) zero-trace fast-paths on dry maps & 0-ladder / far-ladder maps */
+        mock_trace_override = t43_trace;
+        g_t43_mode = 0;
+        jb_nav.has_opaque_water = false;
+        g_t43_trace_count = 0;
+        assert(!JB_NavLineBlockedByOpaqueWater(tv(0, 0, 24), tv(300, 0, 24), bot_e));
+        assert(g_t43_trace_count == 0);
+
+        jb_rebuild_ladder_pts(true);
+        assert(jb_num_ladder_pts == 0);
+        g_t43_trace_count = 0;
+        assert(!jb_probe_ladder_info(bot_e, false, NULL));
+        assert(g_t43_trace_count == 0);
+
+        jb_nav_add_node(tv(1000, 0, 24), JB_NODE_LADDER, JB_NF_VERIFIED);
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, 24.0f);
+        g_t43_trace_count = 0;
+        assert(!jb_probe_ladder_info(bot_e, false, NULL));
+        assert(g_t43_trace_count == 0); /* >220u from ladder -> 0 traces! */
+        mock_trace_override = NULL;
+
+        printf("  50 Phase 2C (crouch-vent 0-stall, NODE_LOOP reset, lasers/acid/crusher, 0-trace dry/ladder skips): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 49 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A UNIT TESTS PASSED!\n");
+    printf("\nALL 50 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C UNIT TESTS PASSED!\n");
     return 0;
 }
