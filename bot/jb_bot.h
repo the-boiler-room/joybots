@@ -61,7 +61,13 @@ void cprintf(edict_t *ent, int printlevel, char *fmt, ...);
 #define JB_MAX_WATER_EXITS      48
 
 #define JB_JBK_MAGIC            0x314B424Au /* "JBK1" */
-#define JB_JBK_VERSION          7
+#define JB_JBK_VERSION          8
+#define JB_JBK_MIN_VERSION      7
+
+/* .jbk v8 extended tail flags */
+#define JB_JBK_F_HAS_LUM        (1u << 0)
+#define JB_JBK_F_HAS_EXPOSURE   (1u << 1)
+#define JB_JBK_F_BRIDGED        (1u << 2)
 
 /* Weapon slots matching demo miner order */
 enum {
@@ -510,17 +516,27 @@ typedef struct {
 } jb_node_t;
 
 typedef struct {
+    byte        ambient_lum;        /* 0..255 BSP lightmap luminance (default 128 if BSP unavailable) */
+    byte        sight_exposure;     /* 0..255 open sightline exposure (higher = more exposed) */
+    byte        danger_heat[2];     /* team-indexed death-heat [0]=Team 1/DM, [1]=Team 2 (0..255) */
+} jb_node_meta_t;
+
+typedef struct {
     vec3_t      origin;
     byte        kind;
     byte        team;           /* 1=Dragons, 2=Nikki, 0=neutral */
     byte        weapon_slot;    /* JB_W_* if weapon/ammo */
     byte        armor_slot;     /* 0=head, 1=jacket, 2=legs */
     byte        discovered;     /* 1 once any bot/player saw or touched it */
-    byte        available;      /* last known availability */
+    byte        available;      /* last known availability (legacy fallback) */
+    byte        team_seen[3];       /* team-isolated discovery in current match [0=DM, 1=T1, 2=T2] */
+    byte        team_available[3];  /* team-isolated availability (1=available, 0=taken) */
     int         nearest_node;
     float       respawn_interval;
     float       last_seen_time;
     float       next_expected_spawn;
+    float       team_last_seen[3];  /* team-isolated sighting timestamp */
+    float       team_next_spawn[3]; /* team-isolated expected respawn timestamp */
     edict_t     *ent;           /* live world entity pointer (re-linked on map load) */
     char        classname[32];
 } jb_known_item_t;
@@ -651,7 +667,9 @@ typedef struct {
         edict_t     *ent;
         vec3_t      bot_pos;        /* standing player origin on deck at bottom (+24z) */
         vec3_t      top_pos;        /* standing player origin on deck at top (+24z) */
-        vec3_t      wait_pos;       /* floor spot outside bottom shaft edge */
+        vec3_t      wait_pos;       /* verified floor spot outside bottom shaft edge */
+        vec3_t      top_wait_pos;   /* verified floor spot outside top shaft edge */
+        qboolean    can_ride_down;  /* true = platform returns to top & carries riders downward */
         int         bot_node;
         int         top_node;
     } elevators[JB_MAX_ELEVATORS];
@@ -694,6 +712,12 @@ typedef struct {
     jb_water_exit_t water_exits[JB_MAX_WATER_EXITS];
     byte            *node_in_water; /* parallel to nodes[] (1 = JB_NODE_WATER or pointcontents & MASK_WATER) */
 
+    /* .jbk v8 compact per-node luminance, sight exposure & team death-heat (4 B/node) */
+    jb_node_meta_t  *node_meta;     /* parallel to nodes[] */
+    qboolean        has_bsp_lum;    /* true if node_meta[].ambient_lum populated from BSP or .jbk v8 */
+    qboolean        has_v8_bridged; /* true if .jbk v8 already persisted water-shaft & ladder bridges */
+    float           map_mean_lum;   /* map-wide lightmap luminance fallback (default 128.0f) */
+
     /* Spatial grid hash for fast O(1) node queries (dynamically linked via grid_next) */
     int             grid_head[JB_GRID_DIM * JB_GRID_DIM];
     int             *grid_next;
@@ -726,6 +750,7 @@ typedef struct {
     float       takeoff_time;
     vec3_t      air_samples[JB_MAX_AIR_SAMPLES];
     int         num_air_samples;
+    float       last_air_sample_time;
 
     /* Grounded run-up anchor ring (~160..240u back) + two-tap double-jump chain memory (<= 0.65s) */
     vec3_t      runup_ring[JB_RUNUP_RING_LEN];
@@ -849,7 +874,9 @@ typedef struct {
     int             gaze_mode;          /* JB_GAZE_CRUISE / ALERT / COMBAT */
     float           gaze_hold_until;    /* tactical hold timer (anchor angles / glances) */
     float           gaze_hold_yaw;      /* held yaw for smooth glance/hold */
-    float           smooth_wish_yaw;    /* low-pass filtered movement yaw (independent of gaze!) */
+    float           smooth_wish_yaw;        /* low-pass filtered movement yaw (independent of gaze!) */
+    qboolean        smooth_wish_yaw_valid;  /* true once smooth_wish_yaw initialized (avoids 0.0 East sentinel bug) */
+    float           last_yaw_rev_time;      /* timestamp of last counted yaw reversal (40 Hz parity) */
     float           last_feeler_side;   /* -1 or +1 obstacle pass-side commitment */
     float           feeler_side_until;  /* commitment timer to prevent pillar oscillation */
     float           strafe_dir;     /* -1 or +1 */
@@ -865,14 +892,20 @@ typedef struct {
     short           human_prev_up;
     int             human_side_sign;        /* -1, 0, +1 active lateral key */
     float           human_side_commit_time; /* timestamp of last lateral direction commit */
+    float           human_side_coast_until; /* dt-invariant neutral coast expiry for A<->D reversals */
     int             human_fwd_sign;         /* -1, 0, +1 active forward/back key */
     float           human_fwd_commit_time;  /* timestamp of last forward/back direction commit */
+    float           human_fwd_coast_until;  /* dt-invariant neutral coast expiry for W<->S reversals */
     int             human_crouch_state;     /* 0 standing, 1 crouched */
     float           human_crouch_time;      /* timestamp of last crouch toggle */
     float           human_jump_time;        /* timestamp of last ground jump tap */
     int             human_swim_sign;        /* -1, 0, +1 vertical swim direction */
     float           human_swim_time;        /* timestamp of last vertical swim flip */
     qboolean        human_urgent_evade;     /* set for 1 tick on overhead crusher / live grenade dodge */
+    /* Open-corridor Q2/Kingpin strafe-jump rhythm state (dry non-combat lanes) */
+    float           strafe_jump_until;
+    float           strafe_jump_side;       /* -1.0f left, +1.0f right (alternates per hop) */
+    int             strafe_jump_hops;       /* remaining hops in current open-lane chain */
     float           jump_cooldown;
     float           crouch_until;
     float           crouch_tap_until;
@@ -889,6 +922,7 @@ typedef struct {
     float           water_exit_lock_until;
     float           water_exit_start_time;
     float           water_exit_start_z;
+    float           water_exit_best_dist;   /* tracks horizontal approach progress in recessed alcoves */
     float           water_exit_taboo_until[JB_MAX_WATER_EXITS];
     qboolean        water_escape_active;
     int             water_escape_phase;     /* JB_WESC_* */
@@ -907,16 +941,19 @@ typedef struct {
     int             stuck_stage;
     vec3_t          escape_dir;
     float           escape_until;
+    int             escape_repicks;         /* caps consecutive re-picks inside closed-door closets */
     float           yaw_reversal_accum;
     float           last_yaw_sign;
     jb_taboo_t      taboo[JB_MAX_TABOO];
     jb_bad_goal_t   bad_goals[JB_MAX_BAD_GOALS];
     float           box_hist_x[JB_BOX_HIST_LEN];
     float           box_hist_y[JB_BOX_HIST_LEN];
+    float           box_hist_z[JB_BOX_HIST_LEN];
     float           box_hist_step[JB_BOX_HIST_LEN];
     int             box_hist_head;
     int             box_hist_count;
     float           box_hist_time;
+    float           box_sample_time;        /* dedicated 0.20s sampling timer (immune to respawn-guard stomps) */
     vec3_t          box_last_pos;
     float           macro_hist_x[JB_MACRO_HIST_LEN];
     float           macro_hist_y[JB_MACRO_HIST_LEN];
@@ -957,6 +994,8 @@ typedef struct {
     float           denial_until;
     float           next_denial_time;
     float           push_pad_time;
+    float           push_pad_start_time;    /* preserved across mid-air booster relays */
+    qboolean        push_pad_vertical;      /* true if active pad is a pure vertical lift (movedir.z > 0.85) */
     vec3_t          push_pad_vel;
     float           elev_wait_start;
 
@@ -1013,6 +1052,8 @@ typedef struct {
 
     /* Personal item knowledge (honest fog-of-war + team sharing) */
     byte            item_seen[JB_MAX_ITEMS_KNOWN];
+    byte            item_avail[JB_MAX_ITEMS_KNOWN];
+    float           item_next_spawn[JB_MAX_ITEMS_KNOWN];
 
     /* Contextual chat, voice taunts & directed history */
     float           next_chat_time;
@@ -1131,6 +1172,7 @@ extern cvar_t *jb_allow_doppelganger;
 extern cvar_t *jb_debug_menu;
 extern cvar_t *jb_behav_mask;
 extern cvar_t *jb_explore_pacifist;
+extern cvar_t *jb_ai_heatmap;
 extern cvar_t *sv_reload_cancel;
 
 static __inline qboolean JB_IsExplorePacifist(void)
@@ -1317,6 +1359,18 @@ qboolean    JB_NavPointNearFire(const vec3_t pos, float radius, vec3_t nearest_f
 int         JB_NavFindJumpPadForGoal(const vec3_t origin, const vec3_t goal_pos, float max_dist);
 int         JB_NavPickFrontierToward(const edict_t *bot_ent, const jb_bot_t *b, const vec3_t goal_pos);
 int         JB_NavFindElevatorForEdge(int from_node, int to_node);
+int         JB_NavFindElevatorForEdgeEx(int from_node, int to_node, qboolean *going_up_out);
+qboolean    JB_NavElevatorDeckReady(int elev_idx, qboolean at_top);
+void        JB_NavRecordDeathHeat(const vec3_t pos, int team);
+float       JB_NavGetNodeHeat(int node, int team);
+float       JB_NavGetNodeExposure(int node);
+float       JB_NavGetAmbientLuminance(const vec3_t pos);
+void        JB_NavSetNodeLuminance(int node, byte lum);
+void        JB_NavDecayHeat(float dt);
+float       JB_NavProbeSideClearance(edict_t *bot_ent, float yaw_deg, float side_sign, float dist);
+qboolean    JB_NavIsItemAvailableForBot(const edict_t *bot_ent, const jb_bot_t *b, int item_idx, float *next_spawn_out);
+qboolean    JB_NavHasBotSeenItem(const edict_t *bot_ent, const jb_bot_t *b, int item_idx);
+void        JB_NavNoteItemPickup(edict_t *item_ent, edict_t *picker);
 float       JB_AngleMod(float a);
 float       JB_AngleDiff(float target, float current);
 

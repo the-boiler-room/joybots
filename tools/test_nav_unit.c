@@ -29,6 +29,7 @@ game_import_t   gi;
 game_export_ex_t globals_ex;
 game_locals_t   game;
 level_locals_t  level;
+float           frametime = 0.1f;
 edict_t         *g_edicts = NULL;
 gclient_t       mock_clients[MAX_CLIENTS];
 edict_t         mock_edicts[64];
@@ -44,6 +45,7 @@ cvar_t          cvar_skill;
 cvar_t          cvar_gravity;
 cvar_t          cvar_chat;
 cvar_t          cvar_explore_pacifist;
+cvar_t          cvar_ai_heatmap;
 
 cvar_t          *jb_save_knowledge = &cvar_save;
 cvar_t          *jb_use_nod_hints  = &cvar_nod;
@@ -263,6 +265,7 @@ static cvar_t *mock_cvar(char *name, char *val, int flags)
 {
     (void)val; (void)flags;
     if (!strcmp(name, "game")) return &cvar_game;
+    if (!strcmp(name, "jb_ai_heatmap")) return &cvar_ai_heatmap;
     return &cvar_save;
 }
 static void mock_dprintf(char *fmt, ...)
@@ -514,6 +517,173 @@ static trace_t t39_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edi
     return tr;
 }
 
+static int g_t43_mode = 0;
+static int g_t43_trace_count = 0;
+static edict_t *g_t43_breakable_ent = NULL;
+
+static int t43_pointcontents(vec3_t p)
+{
+    if (g_t43_mode == 3 || g_t43_mode == 4)
+    {
+        /* Submerged pools on left (x < 120) and right (x > 180) separated by dry air bridge x=[120..180] */
+        if (p[0] < 120.0f || p[0] > 180.0f)
+            return CONTENTS_WATER;
+        return 0;
+    }
+    if (g_t43_mode == 5)
+    {
+        /* Pool 1 (translucent): x=[40..104]; dry air gap x=[104..160]; Pool 2 (opaque): x=[160..220] */
+        if ((p[0] >= 40.0f && p[0] <= 104.0f) || (p[0] >= 160.0f && p[0] <= 220.0f))
+            return CONTENTS_WATER;
+        return 0;
+    }
+    return 0;
+}
+
+static trace_t t43_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *passent, int contentmask)
+{
+    trace_t tr;
+    (void)mins; (void)maxs; (void)passent;
+    g_t43_trace_count++;
+    memset(&tr, 0, sizeof(tr));
+    tr.fraction = 1.0f;
+    VectorCopy(end, tr.endpos);
+
+    if (g_t43_mode == 1)
+    {
+        /* Mode 1: Thick 160u translucent glass slab x=[100..260] (exhausts 8-step 8u loop!) */
+        if (contentmask & MASK_OPAQUE)
+        {
+            if (start[0] >= 100.0f && start[0] <= 260.0f)
+            {
+                tr.startsolid = true;
+                tr.fraction = 0.0f;
+                VectorCopy(start, tr.endpos);
+                tr.contents = CONTENTS_WINDOW;
+                tr.surface = &g_t39_surf_glass;
+                return tr;
+            }
+            if ((start[0] < 100.0f && end[0] > 100.0f) || (start[0] > 260.0f && end[0] < 260.0f))
+            {
+                float edge_x = (start[0] < 100.0f) ? 100.0f : 260.0f;
+                float t = (edge_x - start[0]) / (end[0] - start[0]);
+                tr.fraction = t;
+                tr.endpos[0] = edge_x;
+                tr.endpos[1] = start[1] + t * (end[1] - start[1]);
+                tr.endpos[2] = start[2] + t * (end[2] - start[2]);
+                tr.contents = CONTENTS_WINDOW;
+                tr.surface = &g_t39_surf_glass;
+                return tr;
+            }
+        }
+        return tr;
+    }
+    if (g_t43_mode == 2)
+    {
+        /* Mode 2: Thin 4u translucent clear glass pane x=[100..104] */
+        if (contentmask & MASK_OPAQUE)
+        {
+            if (start[0] >= 100.0f && start[0] <= 104.0f)
+            {
+                tr.startsolid = true;
+                tr.fraction = 0.0f;
+                VectorCopy(start, tr.endpos);
+                tr.contents = CONTENTS_WINDOW;
+                tr.surface = &g_t39_surf_glass;
+                return tr;
+            }
+            if (start[0] < 100.0f && end[0] > 100.0f)
+            {
+                float t = (100.0f - start[0]) / (end[0] - start[0]);
+                tr.fraction = t;
+                tr.endpos[0] = 100.0f;
+                tr.endpos[1] = start[1] + t * (end[1] - start[1]);
+                tr.endpos[2] = start[2] + t * (end[2] - start[2]);
+                tr.contents = CONTENTS_WINDOW;
+                tr.surface = &g_t39_surf_glass;
+                return tr;
+            }
+        }
+        return tr;
+    }
+    if (g_t43_mode == 3 || g_t43_mode == 4)
+    {
+        /* Mode 3 (opaque water) / Mode 4 (translucent water) across air bridge x=[120..180] */
+        if (contentmask & CONTENTS_WATER)
+        {
+            if (start[0] < 120.0f || start[0] > 180.0f)
+            {
+                tr.startsolid = true;
+                tr.fraction = 0.0f;
+                VectorCopy(start, tr.endpos);
+                tr.contents = CONTENTS_WATER;
+                return tr;
+            }
+            if (end[0] < 120.0f || end[0] > 180.0f)
+            {
+                float wx = (end[0] < 120.0f) ? 120.0f : 180.0f;
+                float t = (wx - start[0]) / (end[0] - start[0]);
+                tr.fraction = t;
+                tr.endpos[0] = wx;
+                tr.endpos[1] = start[1] + t * (end[1] - start[1]);
+                tr.endpos[2] = start[2] + t * (end[2] - start[2]);
+                tr.contents = CONTENTS_WATER;
+                tr.surface = (g_t43_mode == 3) ? &g_t39_surf_opaque : &g_t39_surf_trans;
+                return tr;
+            }
+        }
+        return tr;
+    }
+    if (g_t43_mode == 5)
+    {
+        /* Mode 5: Air -> 64u translucent water x=[40..104] -> air -> opaque water x=[160..220] */
+        if (contentmask & CONTENTS_WATER)
+        {
+            if ((start[0] >= 40.0f && start[0] <= 104.0f) || (start[0] >= 160.0f && start[0] <= 220.0f))
+            {
+                tr.startsolid = true;
+                tr.fraction = 0.0f;
+                VectorCopy(start, tr.endpos);
+                tr.contents = CONTENTS_WATER;
+                return tr;
+            }
+            if (start[0] < 40.0f && end[0] >= 40.0f)
+            {
+                float t = (40.0f - start[0]) / (end[0] - start[0]);
+                tr.fraction = t;
+                tr.endpos[0] = 40.0f; tr.endpos[1] = start[1]; tr.endpos[2] = start[2];
+                tr.contents = CONTENTS_WATER;
+                tr.surface = &g_t39_surf_trans;
+                return tr;
+            }
+            if (start[0] > 104.0f && start[0] < 160.0f && end[0] >= 160.0f)
+            {
+                float t = (160.0f - start[0]) / (end[0] - start[0]);
+                tr.fraction = t;
+                tr.endpos[0] = 160.0f; tr.endpos[1] = start[1]; tr.endpos[2] = start[2];
+                tr.contents = CONTENTS_WATER;
+                tr.surface = &g_t39_surf_opaque;
+                return tr;
+            }
+        }
+        return tr;
+    }
+    if (g_t43_mode == 6 && g_t43_breakable_ent)
+    {
+        /* Mode 6: Breakable/explosive entity at x=40 */
+        if ((contentmask & MASK_SHOT) && start[0] < 40.0f && end[0] >= 40.0f)
+        {
+            float t = (40.0f - start[0]) / (end[0] - start[0]);
+            tr.fraction = t;
+            tr.endpos[0] = 40.0f; tr.endpos[1] = start[1]; tr.endpos[2] = start[2];
+            tr.contents = CONTENTS_SOLID;
+            tr.ent = g_t43_breakable_ent;
+            return tr;
+        }
+    }
+    return tr;
+}
+
 int main(void)
 {
     char tmpdir[] = "build-kpx\\nav_unit_tmp";
@@ -538,6 +708,7 @@ int main(void)
     memset(&cvar_teamplay,   0, sizeof(cvar_teamplay));   cvar_teamplay.value = 1.0f;
     memset(&cvar_dmflags,    0, sizeof(cvar_dmflags));    cvar_dmflags.value = 0.0f;
     memset(&cvar_skill,      0, sizeof(cvar_skill));      cvar_skill.value = 1.0f;
+    memset(&cvar_ai_heatmap, 0, sizeof(cvar_ai_heatmap)); cvar_ai_heatmap.name = "jb_ai_heatmap"; cvar_ai_heatmap.string = "1"; cvar_ai_heatmap.value = 1.0f;
 
     gi.trace = mock_trace;
     gi.pointcontents = mock_pointcontents;
@@ -763,7 +934,7 @@ int main(void)
 
         printf("\n=== UNIT TEST 3: JB_NavSteer Takeoff Execution & Q2 Air-Control Steering ===\n");
         {
-            jb_bot_t bot;
+            static jb_bot_t bot;
             usercmd_t ucmd;
             vec3_t wish_out;
             memset(&bot, 0, sizeof(bot));
@@ -813,7 +984,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         int s, jump_edges = 0;
@@ -881,7 +1052,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         memset(&ground_ent, 0, sizeof(ground_ent));
@@ -916,7 +1087,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         memset(&ground_ent, 0, sizeof(ground_ent));
@@ -948,7 +1119,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         int t;
@@ -1021,7 +1192,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         memset(&ground_ent, 0, sizeof(ground_ent));
@@ -1128,7 +1299,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent, mock_shotgun;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         vec3_t look_pos;
         qboolean corner_peek = false;
         int c0, c1, c2, step;
@@ -1203,7 +1374,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t mock_enemy;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int step;
         qboolean ramp_ok, wall_ok;
 
@@ -1263,7 +1434,7 @@ int main(void)
     mock_num_boxes = 0;
     {
         edict_t *p = &mock_edicts[1];
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         int n_lad, n_bank;
@@ -1328,7 +1499,7 @@ int main(void)
     mock_num_boxes = 0;
     {
         edict_t *p = &mock_edicts[1];
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int step;
         qboolean barge_to_bank_ok, water_to_bank_ok, dry_stair_ok;
 
@@ -1502,7 +1673,7 @@ int main(void)
     printf("\n=== UNIT TEST 16: trigger_push Jump-Pad Launch Ride & Ceiling Death Updraft Hazard ===\n");
     {
         edict_t *p = &mock_edicts[1];
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         int pad_idx;
@@ -1565,7 +1736,7 @@ int main(void)
     {
         edict_t *p = &mock_edicts[1];
         edict_t ground_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out;
         memset(&ground_ent, 0, sizeof(ground_ent));
@@ -1592,7 +1763,7 @@ int main(void)
     printf("\n=== UNIT TEST 18: Sky-Mounted dm_cashspawn (-4096z Floor Trace) & misc_teleporter Graph Bridge ===\n");
     mock_num_boxes = 0;
     {
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int n_under, n_upper, pbuf[32], plen;
         memset(&bot, 0, sizeof(bot));
         memset(&mock_edicts[2], 0, sizeof(edict_t) * 20);
@@ -1645,7 +1816,7 @@ int main(void)
     printf("\n=== UNIT TEST 19: Full team_embm_b10 Vertical func_train Elevator -> Central Pad -> Safe A* Chain ===\n");
     mock_num_boxes = 0;
     {
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int n_low, n_mid_cash, n_pad_land, n_safe, pbuf[32], plen;
         memset(&bot, 0, sizeof(bot));
         memset(&mock_edicts[2], 0, sizeof(edict_t) * 20);
@@ -1719,7 +1890,7 @@ int main(void)
     printf("\n=== UNIT TEST 20: BFS-Connected Frontier Selection (Nav-Less Cold-Start Vaults) ===\n");
     {
         edict_t bot_ent;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int n_spawn, n_hall, n_corner, n_side, n_btn_seed;
         int f1, f2, pbuf[16], plen;
         vec3_t goal_btn;
@@ -1774,7 +1945,7 @@ int main(void)
      * ===================================================================== */
     printf("\n=== UNIT TEST 21: Day-0 Nav-Less Multi-Floor BSP Entity Skeleton ===\n");
     {
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int n_sp, n_btn, pbuf[32], plen;
 
         memset(&bot, 0, sizeof(bot));
@@ -1843,7 +2014,7 @@ int main(void)
      * ===================================================================== */
     printf("\n=== UNIT TEST 22: Day-0 3D Walkable BFS/A* Empty-Street Bridger ===\n");
     {
-        jb_bot_t bot;
+        static jb_bot_t bot;
         int n_cash, n_btn, pbuf[32], plen;
 
         memset(&bot, 0, sizeof(bot));
@@ -1936,7 +2107,7 @@ int main(void)
     printf("\n=== UNIT TEST 23: team_terra_firma_b12 Multi-Stage Parabolic Jump-Pad Chains ===\n");
     {
         edict_t *p = &mock_edicts[1];
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish_out, v_ang, md;
         int i_p5 = -1, i_p1 = -1, i_p3 = -1, i_p4 = -1, i_p2 = -1;
@@ -2124,7 +2295,7 @@ int main(void)
      * ===================================================================== */
     printf("\n=== UNIT TEST 25: Empirical Bagman Cash-Return Curve & Carrier Combat Disengage ===\n");
     {
-        jb_persona_t p_std, p_cautious, p_greedy;
+        static jb_persona_t p_std, p_cautious, p_greedy;
         float s0, s10, s30, s40, s65, s100, s140;
         float s_bag40, s_bag100, s_bag200;
         float s_hp100, s_hp60, s_hp40;
@@ -2132,7 +2303,7 @@ int main(void)
         float s_caut45, s_grd45;
         edict_t bot_e, enemy_e;
         gclient_t bot_cl, enemy_cl;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
 
         memset(&p_std, 0, sizeof(p_std));
@@ -2208,6 +2379,7 @@ int main(void)
         bot.goal_type = JB_GOAL_BM_DEPOSIT;
         bot.last_hurt_time = 0.0f;
         level.time = 50.0f;
+        cvar_game.string = tmpdir;
         cvar_teamplay.value = 1.0f;
 
         /* Zero cash -> no disengage */
@@ -2297,7 +2469,7 @@ int main(void)
     {
         edict_t bot_e, enemy_e;
         gclient_t bot_cl, enemy_cl;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         int taps = 0, tick;
 
@@ -2558,7 +2730,7 @@ int main(void)
      * ===================================================================== */
     printf("\n=== UNIT TEST 33: Persona-Gated & Signature-Performer A* Pathfinding ===\n");
     {
-        jb_bot_t bot_ground, bot_tech, bot_sig;
+        static jb_bot_t bot_ground, bot_tech, bot_sig;
         jb_trick_meta_t tm;
         int n0, n_st1, n_st2, n_goal, n_air, pbuf[32], plen_g, plen_t, plen_s;
 
@@ -2634,7 +2806,7 @@ int main(void)
     printf("\n=== UNIT TEST 34: Trick Physics (Runup >185u/s, Double-Tap Bypass & Q2 Air-Strafe) ===\n");
     {
         edict_t be;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         vec3_t wish;
         jb_trick_meta_t tm;
@@ -2757,7 +2929,7 @@ int main(void)
             int p_lou = JB_FindPersonaByName("LOUIE68");
             int p_wil = JB_FindPersonaByName("willyNelson");
             int p_ed  = JB_FindPersonaByName("baggEd");
-            jb_persona_t legacy;
+            static jb_persona_t legacy;
             assert(p_lou >= 0 && p_wil >= 0 && p_ed >= 0);
             /* Objective cash-runners get higher Bagman balance rating than raw gunfight K/D, while combat aim stays bm_skill */
             assert(JB_GetPersonaBalanceSkill(&jb_personas[p_lou], true) > JB_GetPersonaModeSkill(&jb_personas[p_lou], true) + 0.05f);
@@ -2788,7 +2960,7 @@ int main(void)
             int p_md2 = JB_FindPersonaByName("MrDamage");
             int cr_active_cnt = 0, cr_zones_total = 0, cr_taunts_total = 0, k, tc;
             float wsum = 0.0f;
-            jb_persona_t def_p;
+            static jb_persona_t def_p;
 
             assert(JB_BEHAV_CR_BOMB == (1u << 12));
             assert(JB_BEHAV_CR_VIP  == (1u << 13));
@@ -2835,7 +3007,7 @@ int main(void)
         vec3_t opaque_p  = { -250.0f, 300.0f, 134.0f };
         float wz = 0.0f, flz = 0.0f;
         edict_t sw_ent;
-        jb_bot_t sw_bot;
+        static jb_bot_t sw_bot;
         vec3_t st_a = { 0.0f, 0.0f, 24.0f }, st_b = { 160.0f, 0.0f, 164.0f };
 
         g_t39_mode = 1;
@@ -2906,7 +3078,7 @@ int main(void)
     {
         edict_t bot_e, en_e;
         gclient_t bot_cl, en_cl;
-        jb_bot_t bot;
+        static jb_bot_t bot;
         usercmd_t ucmd;
         gitem_t tommy_w;
 
@@ -3009,7 +3181,7 @@ int main(void)
     {
         edict_t h_ent, en_ent;
         gclient_t h_cl, en_cl;
-        jb_bot_t h_bot;
+        static jb_bot_t h_bot;
         usercmd_t ucmd;
         int tick, direct_flips = 0, fast_reversals = 0, crouch_flips = 0, jump_fires = 0;
         int last_non_zero_s = 0, last_non_zero_f = 0, prev_s = 0, prev_f = 0, prev_cr = 0;
@@ -3159,7 +3331,7 @@ int main(void)
         edict_t *decoy_ent = &mock_edicts[2];
         edict_t *raider_ent = &mock_edicts[3];
         edict_t *bag_ent = &mock_edicts[12];
-        jb_bot_t r_bot;
+        static jb_bot_t r_bot;
         usercmd_t ucmd;
         float s_bag25, s_bag150;
 
@@ -3168,6 +3340,7 @@ int main(void)
         memset(&r_bot, 0, sizeof(r_bot));
         g_edicts = mock_edicts;
         cvar_maxclients.value = 4.0f;
+        cvar_game.string = tmpdir;
         cvar_teamplay.value = 1.0f;
         cvar_skill.value = 1.0f;
         cvar_explore_pacifist.value = 0.0f;
@@ -3280,8 +3453,649 @@ int main(void)
                s_bag25, s_bag150);
     }
 
+    /* =====================================================================
+     * TEST 43: Fairness LOS — Thick Translucent Glass X-Ray Fix &
+     *          Submerged-to-Submerged / Multi-Pool Opaque-Water Fix
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 43: Fairness LOS (Glass X-Ray & Opaque-Water Fixes) ===\n");
+    {
+        vec3_t a, b_pt;
+        mock_trace_override = t43_trace;
+        mock_pc_override = t43_pointcontents;
+
+        /* 43A: Thick 160u translucent glass slab exhausts 8-step loop -> MUST return false (no X-ray!) */
+        g_t43_mode = 1;
+        VectorSet(a, 0.0f, 0.0f, 24.0f);
+        VectorSet(b_pt, 320.0f, 0.0f, 24.0f);
+        assert(!JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
+
+        /* Thin 4u clear glass window still allows legitimate vision LOS -> returns true */
+        g_t43_mode = 2;
+        assert(JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
+
+        /* 43B: Submerged-to-submerged across air bridge into OPAQUE water -> MUST block sight! */
+        g_t43_mode = 3;
+        VectorSet(a, 20.0f, 0.0f, 24.0f);
+        VectorSet(b_pt, 260.0f, 0.0f, 24.0f);
+        assert(JB_NavLineBlockedByOpaqueWater(a, b_pt, NULL));
+        assert(!JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
+
+        /* Submerged-to-submerged across air bridge into CLEAR translucent water -> NOT blocked! */
+        g_t43_mode = 4;
+        assert(!JB_NavLineBlockedByOpaqueWater(a, b_pt, NULL));
+        assert(JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
+
+        /* Case 3: >16u translucent water (64u wide) followed by opaque water -> MUST detect opaque pool! */
+        g_t43_mode = 5;
+        VectorSet(a, 0.0f, 0.0f, 24.0f);
+        VectorSet(b_pt, 260.0f, 0.0f, 24.0f);
+        assert(JB_NavLineBlockedByOpaqueWater(a, b_pt, NULL));
+        assert(!JB_NavHasVisionLOS(a, b_pt, NULL, NULL));
+
+        g_t43_mode = 0;
+        mock_trace_override = NULL;
+        mock_pc_override = NULL;
+        printf("  43 Fairness LOS (thick glass blocked, thin glass clear, submerged & multi-pool opaque water): OK!\n");
+    }
+
+    /* =====================================================================
+     * TEST 44: .jbk v8 Round-Trip, Atomic Save, v7 Backward-Compat + OOB Edge
+     *          Rejection, Luminance Fallback, Death-Heat Decay & A* Weighting
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 44: .jbk v8 Metadata, Atomic Save, OOB Guard & Heat A* ===\n");
+    {
+        char jbk_path[256], tmp_path[256];
+        FILE *fp;
+        int n0, n1, n2, n3, n4, plen_h, p_buf[JB_MAX_PATH];
+        edict_t *t1_ent = &mock_edicts[1];
+        edict_t *t2_ent = &mock_edicts[2];
+        jb_bot_t *b_t1 = &jb_bots[0];
+        jb_bot_t *b_t2 = &jb_bots[1];
+        vec3_t p0 = { 0, 0, 24 }, p1 = { 100, 0, 24 }, p2 = { 100, 60, 24 }, p3 = { 200, 0, 24 }, p4 = { 100, -450, 24 };
+        vec3_t far_pt = { 5000, 5000, 24 };
+        float h_before, h_after;
+
+        Com_sprintf(jbk_path, sizeof(jbk_path), "%s/knowledge/unit_v8_map.jbk", tmpdir);
+        Com_sprintf(tmp_path, sizeof(tmp_path), "%s/knowledge/unit_v8_map.jbk.tmp", tmpdir);
+        remove(jbk_path);
+        remove(tmp_path);
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(jb_bots, 0, sizeof(jb_bots));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 10;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 1.0f;
+        cvar_ai_heatmap.value = 1.0f;
+        jb_ai_heatmap = &cvar_ai_heatmap;
+        t1_ent->inuse = true; t1_ent->client = &mock_clients[0]; mock_clients[0].pers.team = 1;
+        t2_ent->inuse = true; t2_ent->client = &mock_clients[1]; mock_clients[1].pers.team = 2;
+        b_t1->active = true; b_t1->desired_team = 1;
+        b_t2->active = true; b_t2->desired_team = 2;
+
+        /* 44A: Build diamond graph, set luminance & death-heat, atomic save & v8 reload */
+        JB_NavLevelInit("unit_v8_map");
+        n0 = jb_nav_add_node(p0, JB_NODE_WALK, JB_NF_VERIFIED);
+        n1 = jb_nav_add_node(p1, JB_NODE_WALK, JB_NF_VERIFIED);
+        n2 = jb_nav_add_node(p2, JB_NODE_WALK, JB_NF_VERIFIED);
+        n3 = jb_nav_add_node(p3, JB_NODE_WALK, JB_NF_VERIFIED);
+        n4 = jb_nav_add_node(p4, JB_NODE_WALK, JB_NF_VERIFIED);
+        jb_nav_add_edge(n0, n1, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n1, n3, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n0, n2, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n2, n3, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n0, n4, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n4, n3, JB_EDGE_WALK, false);
+
+        /* Baseline luminance fallback == 128.0f when far/unset */
+        assert(fabsf(JB_NavGetAmbientLuminance(far_pt) - 128.0f) < 0.5f);
+        JB_NavSetNodeLuminance(n1, 32);
+        JB_NavSetNodeLuminance(n2, 224);
+        assert(fabsf(JB_NavGetAmbientLuminance(p1) - 32.0f) < 0.5f);
+        assert(fabsf(JB_NavGetAmbientLuminance(p2) - 224.0f) < 0.5f);
+
+        /* Baseline A* takes short path 0 -> 1 -> 3 (200u vs 233u via n2) */
+        plen_h = JB_NavFindPath(b_t1, n0, n3, p_buf, JB_MAX_PATH);
+        assert(plen_h == 2 && p_buf[0] == n1 && p_buf[1] == n3);
+
+        /* Stamp 4 team-1 deaths on node 1 (4*64 -> 255 saturated!) -> team 1 detours via n2, team 2 stays on n1! */
+        JB_NavRecordDeathHeat(p1, 1);
+        JB_NavRecordDeathHeat(p1, 1);
+        JB_NavRecordDeathHeat(p1, 1);
+        JB_NavRecordDeathHeat(p1, 1);
+        assert(JB_NavGetNodeHeat(n1, 1) >= 0.99f);
+        assert(JB_NavGetNodeHeat(n1, 2) < 0.01f);
+
+        plen_h = JB_NavFindPath(b_t1, n0, n3, p_buf, JB_MAX_PATH);
+        assert(plen_h == 2 && p_buf[0] == n2 && p_buf[1] == n3); /* Heat-avoiding detour! */
+        plen_h = JB_NavFindPath(b_t2, n0, n3, p_buf, JB_MAX_PATH);
+        assert(plen_h == 2 && p_buf[0] == n1 && p_buf[1] == n3); /* Team 2 unaffected! */
+
+        /* Toggling jb_ai_heatmap = 0 cleanly restores raw shortest path for A/B testing */
+        cvar_ai_heatmap.value = 0.0f;
+        plen_h = JB_NavFindPath(b_t1, n0, n3, p_buf, JB_MAX_PATH);
+        assert(plen_h == 2 && p_buf[0] == n1 && p_buf[1] == n3);
+        cvar_ai_heatmap.value = 1.0f;
+
+        /* Atomic .jbk v8 save: target exists, no leftover .tmp, exact metadata reload! */
+        JB_NavSaveKnowledge();
+        fp = fopen(tmp_path, "rb");
+        assert(fp == NULL); /* No leftover .jbk.tmp after atomic rename! */
+        fp = fopen(jbk_path, "rb");
+        assert(fp != NULL);
+        assert(fread(&hdr, sizeof(hdr), 1, fp) == 1);
+        fclose(fp);
+        assert(hdr.magic == JB_JBK_MAGIC && hdr.version == 8 && hdr.num_nodes == 5);
+
+        JB_NavLevelInit("unit_v8_map");
+        assert(jb_nav.num_nodes == 5);
+        assert(fabsf(JB_NavGetAmbientLuminance(p1) - 32.0f) < 0.5f);
+        assert(fabsf(JB_NavGetAmbientLuminance(p2) - 224.0f) < 0.5f);
+        assert(JB_NavGetNodeHeat(n1, 1) >= 0.85f);
+        assert(JB_NavGetNodeHeat(n1, 2) < 0.01f);
+
+        /* Heat decay decreases saturated heat smoothly over time */
+        h_before = JB_NavGetNodeHeat(n1, 1);
+        JB_NavDecayHeat(45.0f);
+        h_after = JB_NavGetNodeHeat(n1, 1);
+        assert(h_after < h_before * 0.55f && h_after > 0.0f);
+
+        /* 44B: Backward-compatible .jbk v7 load + strict OOB edge rejection */
+        {
+            char v7_path[256];
+            jbk_header_t v7h;
+            jbk_node_hdr_v2_t dn[2];
+            jbk_edge_v7_t de[3];
+            Com_sprintf(v7_path, sizeof(v7_path), "%s/knowledge/unit_v7_compat.jbk", tmpdir);
+            remove(v7_path);
+            memset(&v7h, 0, sizeof(v7h));
+            v7h.magic = JB_JBK_MAGIC;
+            v7h.version = 7;
+            v7h.map_hash = jb_compute_map_hash("unit_v7_compat");
+            v7h.num_nodes = 2;
+            memset(dn, 0, sizeof(dn));
+            VectorSet(dn[0].origin, 0, 0, 24); dn[0].type = JB_NODE_WALK; dn[0].num_edges = 3;
+            VectorSet(dn[1].origin, 120, 0, 24); dn[1].type = JB_NODE_WALK; dn[1].num_edges = 0;
+            memset(de, 0, sizeof(de));
+            de[0].to = 1;     de[0].move_type = JB_EDGE_WALK; de[0].trick_idx = -1; /* Valid */
+            de[1].to = 99999; de[1].move_type = JB_EDGE_WALK; de[1].trick_idx = -1; /* Corrupt OOB! */
+            de[2].to = 0;     de[2].move_type = JB_EDGE_WALK; de[2].trick_idx = -1; /* Corrupt self-loop! */
+            fp = fopen(v7_path, "wb");
+            assert(fp != NULL);
+            fwrite(&v7h, sizeof(v7h), 1, fp);
+            fwrite(&dn[0], sizeof(dn[0]), 1, fp);
+            fwrite(de, sizeof(de[0]), 3, fp);
+            fwrite(&dn[1], sizeof(dn[1]), 1, fp);
+            fclose(fp);
+
+            JB_NavLevelInit("unit_v7_compat");
+            assert(jb_nav.num_nodes == 2);
+            assert(jb_nav.nodes[0].num_edges == 1 && jb_nav.nodes[0].edges[0].to == 1); /* OOB & self-loop stripped! */
+            assert(jb_nav.node_meta != NULL && jb_nav.node_meta[0].ambient_lum == 128);
+            remove(v7_path);
+        }
+
+        remove(jbk_path);
+        printf("  44 .jbk v8 round-trip, atomic save, v7 compat, OOB edge rejection & heat A*: OK!\n");
+    }
+
+    /* =====================================================================
+     * TEST 45: JB_NavScanSight FOV Cone, Darkness Luminance Attenuation &
+     *          Per-Team / Per-Bot Item Knowledge Isolation
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 45: ScanSight FOV Cone, Darkness Range & Team Item Isolation ===\n");
+    {
+        edict_t *b1_ent = &mock_edicts[1];
+        edict_t *b2_ent = &mock_edicts[2];
+        edict_t *it_front = &mock_edicts[12];
+        edict_t *it_back  = &mock_edicts[13];
+        edict_t *it_dark  = &mock_edicts[14];
+        static jb_bot_t b1, b2;
+        vec3_t dark_p = { 1000.0f, 0.0f, 24.0f };
+        int ndark;
+        float nxt_sp = 0.0f;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&b1, 0, sizeof(b1));
+        memset(&b2, 0, sizeof(b2));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 20;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 1.0f;
+        mock_num_boxes = 0;
+
+        b1_ent->inuse = true; b1_ent->health = 100; b1_ent->client = &mock_clients[0];
+        b1_ent->viewheight = 22; mock_clients[0].pers.team = 1;
+        VectorSet(b1_ent->s.origin, 0.0f, 0.0f, 24.0f);
+        b1.active = true; VectorSet(b1.cur_angles, 0.0f, 0.0f, 0.0f); /* Facing +X */
+
+        b2_ent->inuse = true; b2_ent->health = 100; b2_ent->client = &mock_clients[1];
+        b2_ent->viewheight = 22; mock_clients[1].pers.team = 2;
+        VectorSet(b2_ent->s.origin, 0.0f, 500.0f, 24.0f);
+        b2.active = true; VectorSet(b2.cur_angles, 0.0f, 180.0f, 0.0f);
+
+        it_front->inuse = true; it_front->classname = "item_armor_jacket_heavy"; it_front->solid = SOLID_TRIGGER;
+        VectorSet(it_front->s.origin, 160.0f, 0.0f, 24.0f);
+        it_back->inuse = true;  it_back->classname = "item_health_lg"; it_back->solid = SOLID_TRIGGER;
+        VectorSet(it_back->s.origin, -160.0f, 0.0f, 24.0f);
+        it_dark->inuse = true;  it_dark->classname = "weapon_heavymachinegun"; it_dark->solid = SOLID_TRIGGER;
+        VectorCopy(dark_p, it_dark->s.origin);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_sight_map.jbk");
+        JB_NavLevelInit("unit_sight_map");
+        ndark = JB_NavFindNearestNode(dark_p, 64.0f, false, NULL);
+        if (ndark < 0)
+            ndark = jb_nav_add_node(dark_p, JB_NODE_ITEM, JB_NF_VERIFIED);
+        JB_NavSetNodeLuminance(ndark, 8); /* Pitch dark alcove at 1000u (> 785u dark range, < 1450u lit range!) */
+        jb_nav.has_bsp_lum = true;
+        jb_nav.map_mean_lum = 128.0f;
+
+        jb_nav.num_items = 3;
+        memset(jb_nav.items, 0, sizeof(jb_nav.items));
+        jb_nav.items[0].ent = it_front; jb_nav.items[0].kind = JB_ITEM_ARMOR_HEAVY; jb_nav.items[0].respawn_interval = 20.0f;
+        strcpy(jb_nav.items[0].classname, it_front->classname); VectorCopy(it_front->s.origin, jb_nav.items[0].origin);
+        jb_nav.items[1].ent = it_back;  jb_nav.items[1].kind = JB_ITEM_HEALTH; jb_nav.items[1].respawn_interval = 20.0f;
+        strcpy(jb_nav.items[1].classname, it_back->classname); VectorCopy(it_back->s.origin, jb_nav.items[1].origin);
+        jb_nav.items[2].ent = it_dark;  jb_nav.items[2].kind = JB_ITEM_HMG; jb_nav.items[2].respawn_interval = 30.0f;
+        strcpy(jb_nav.items[2].classname, it_dark->classname); VectorCopy(it_dark->s.origin, jb_nav.items[2].origin);
+
+        level.time = 200.0f;
+        JB_NavScanSight(b1_ent, &b1);
+
+        /* Front item seen, behind-back item NOT seen (no 360 deg magic!), dark 460u item NOT seen! */
+        assert(JB_NavHasBotSeenItem(b1_ent, &b1, 0));
+        assert(!JB_NavHasBotSeenItem(b1_ent, &b1, 1));
+        assert(!JB_NavHasBotSeenItem(b1_ent, &b1, 2));
+        /* Team 2 has NOT seen item 0 -> strict per-team isolation! */
+        assert(!JB_NavHasBotSeenItem(b2_ent, &b2, 0));
+
+        /* Brighten node at 460u -> now spotted in daylight! */
+        JB_NavSetNodeLuminance(ndark, 220);
+        JB_NavScanSight(b1_ent, &b1);
+        assert(JB_NavHasBotSeenItem(b1_ent, &b1, 2));
+
+        /* Team 1 picks up item 0 -> Team 1 knows it's unavailable + respawn time; Team 2 has no cross-team leak! */
+        JB_NavNoteItemPickup(it_front, b1_ent);
+        assert(!JB_NavIsItemAvailableForBot(b1_ent, &b1, 0, &nxt_sp) && nxt_sp > 215.0f);
+        assert(JB_NavIsItemAvailableForBot(b2_ent, &b2, 0, NULL));
+
+        printf("  45 ScanSight (FOV cone, darkness range attenuation & per-team item isolation): OK!\n");
+    }
+
+    /* =====================================================================
+     * TEST 46: 40 Hz Limiter & Steering Parity (Double-Jump, Post-Crouch Jump,
+     *          duct_crouch, 40 Hz Slew/Coast & smooth_wish_yaw East Sentinel)
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 46: 40 Hz Limiter & Steering Parity ===\n");
+    {
+        edict_t h_ent;
+        gclient_t h_cl;
+        static jb_bot_t hb10, hb40;
+        usercmd_t ucmd;
+        vec3_t tgt = { 200.0f, 168.0f, 24.0f }, wm;
+        int t;
+
+        memset(&h_ent, 0, sizeof(h_ent));
+        memset(&h_cl, 0, sizeof(h_cl));
+        memset(&hb10, 0, sizeof(hb10));
+        memset(&hb40, 0, sizeof(hb40));
+        h_ent.inuse = true; h_ent.health = 100; h_ent.client = &h_cl;
+        h_ent.groundentity = &g_t40_world_ent;
+        VectorSet(h_ent.mins, -16, -16, -24); VectorSet(h_ent.maxs, 16, 16, 48);
+        VectorSet(h_ent.s.origin, 0.0f, 0.0f, 24.0f);
+        hb10.active = true; hb10.profile.move_pace = 1.0f;
+        hb40.active = true; hb40.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&hb40);
+
+        /* 46A: JB_TRICK_DOUBLE second tap at 0.10s (< 0.16s floor) MUST be preserved! */
+        level.time = 300.0f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.upmove == 280);
+        level.time = 300.10f;
+        hb40.air_jumping = true;
+        hb40.trick_double_fired = true;
+        hb40.jump_start_time = 300.0f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.upmove == 280); /* Tap #2 NOT eaten! */
+
+        /* 46B: Post-crouch intentional jump (+280 within 0.12s of crouch) NEVER overwritten to crouch! */
+        JB_ResetHumanMoveLimits(&hb40);
+        hb40.air_jumping = false; hb40.trick_double_fired = false;
+        level.time = 310.0f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.upmove == -200);
+        level.time = 310.12f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.upmove == 280); /* Jump preserved, NOT turned into -200! */
+
+        /* 46C: duct_crouch preserved when crouch_until has 0.12s left (< old 0.25s bug!) */
+        JB_ResetHumanMoveLimits(&hb40);
+        level.time = 320.0f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        level.time = 320.30f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = 0; /* Stand up */
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        level.time = 320.40f; /* 0.10s after standing -> inside 0.26s toggle floor */
+        hb40.crouch_until = 320.52f; /* Only 0.12s left (< 0.25s!) */
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.upmove == -200); /* Duct crouch NOT blocked! */
+
+        /* 46D: 40 Hz slew rate parity (70/tick == 2800 u/s^2, not 160/tick) & 0.065s neutral coast */
+        JB_ResetHumanMoveLimits(&hb40);
+        level.time = 330.0f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.sidemove = 320;
+        JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        assert(ucmd.sidemove == 70);
+        for (t = 1; t < 20; t++)
+        {
+            level.time += 0.025f;
+            memset(&ucmd, 0, sizeof(ucmd)); ucmd.sidemove = 320;
+            JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+        }
+        assert(ucmd.sidemove == 320);
+        /* Reversal at 40 Hz holds neutral (0) for ~3 ticks (~75ms) before ramping negative */
+        {
+            int zero_ticks = 0;
+            for (t = 0; t < 5; t++)
+            {
+                level.time += 0.025f;
+                memset(&ucmd, 0, sizeof(ucmd)); ucmd.sidemove = -320;
+                JB_ApplyHumanMovementLimits(&h_ent, &hb40, 0.025f, &ucmd);
+                if (ucmd.sidemove == 0) zero_ticks++;
+            }
+            assert(zero_ticks >= 2 && zero_ticks <= 3);
+            assert(ucmd.sidemove < 0);
+        }
+
+        /* 46E: smooth_wish_yaw East 0.0 deg sentinel & 10 Hz vs 40 Hz exponential EMA parity */
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_ema_map.jbk");
+        JB_NavLevelInit("unit_ema_map");
+        mock_num_boxes = 0;
+        JB_ResetHumanMoveLimits(&hb10);
+        JB_ResetHumanMoveLimits(&hb40);
+        hb10.smooth_wish_yaw = 0.0f; hb10.smooth_wish_yaw_valid = true;
+        hb40.smooth_wish_yaw = 0.0f; hb40.smooth_wish_yaw_valid = true;
+        level.time = 350.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(&h_ent, &hb10, 0.10f, tgt, true, &ucmd, wm);
+        for (t = 0; t < 4; t++)
+        {
+            level.time = 350.0f + (float)t * 0.025f;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(&h_ent, &hb40, 0.025f, tgt, true, &ucmd, wm);
+        }
+        assert(hb10.smooth_wish_yaw > 10.0f && hb10.smooth_wish_yaw < 30.0f);
+        assert(fabsf(JB_AngleDiff(hb10.smooth_wish_yaw, hb40.smooth_wish_yaw)) < 0.75f);
+
+        printf("  46 40 Hz parity (double-jump, post-crouch jump, duct_crouch, slew/coast, EMA=%.1f vs %.1f): OK!\n",
+               hb10.smooth_wish_yaw, hb40.smooth_wish_yaw);
+    }
+
+    /* =====================================================================
+     * TEST 47: Hazard-Aware Path Smoothing (Hurt Box, Hazard Push, Molotov Fire
+     *          & Preserving JB_EDGE_TELEPORT / JB_EDGE_CROUCH)
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 47: Hazard-Aware Path Smoothing & Special-Edge Preservation ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *hurt_e = &mock_edicts[15];
+        edict_t *fire_e = &mock_edicts[16];
+        vec3_t a = { 0, 0, 24 }, b_mid = { 100, 120, 24 }, c = { 200, 0, 24 };
+        int n0, n1, n2, spath[8], slen;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 20;
+        mock_num_boxes = 0;
+        bot_e->inuse = true; bot_e->health = 100; bot_e->groundentity = &g_t40_world_ent;
+        bot_e->client = &mock_clients[0]; VectorCopy(a, bot_e->s.origin);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_hazsmooth_map.jbk");
+        JB_NavLevelInit("unit_hazsmooth_map");
+        n0 = jb_nav_add_node(a, JB_NODE_WALK, JB_NF_VERIFIED);
+        n1 = jb_nav_add_node(b_mid, JB_NODE_WALK, JB_NF_VERIFIED);
+        n2 = jb_nav_add_node(c, JB_NODE_WALK, JB_NF_VERIFIED);
+        jb_nav_add_edge(n0, n1, JB_EDGE_WALK, false);
+        jb_nav_add_edge(n1, n2, JB_EDGE_WALK, false);
+
+        /* Baseline open floor: string-pulling shortcuts 0 -> 1 -> 2 down to 0 -> 2 */
+        assert(JB_NavCanWalkDirect(bot_e, a, c));
+        spath[0] = n0; spath[1] = n1; spath[2] = n2;
+        slen = JB_NavSmoothPath(bot_e, spath, 3);
+        assert(slen == 1 && spath[0] == n2);
+
+        /* Place lethal trigger_hurt across midpoint (100, 0, 24): MUST refuse shortcut! */
+        hurt_e->inuse = true; hurt_e->classname = "trigger_hurt"; hurt_e->solid = SOLID_TRIGGER; hurt_e->dmg = 100;
+        VectorSet(hurt_e->absmin, 80, -25, 0); VectorSet(hurt_e->absmax, 120, 25, 64);
+        jb_num_hurt_boxes = 1;
+        jb_hurt_boxes[0].ent = hurt_e;
+        VectorCopy(hurt_e->absmin, jb_hurt_boxes[0].mins);
+        VectorCopy(hurt_e->absmax, jb_hurt_boxes[0].maxs);
+        assert(!JB_NavCanWalkDirect(bot_e, a, c));
+        spath[0] = n0; spath[1] = n1; spath[2] = n2;
+        slen = JB_NavSmoothPath(bot_e, spath, 3);
+        assert(slen >= 2 && spath[0] == n1);
+        jb_num_hurt_boxes = 0;
+
+        /* Place Molotov fire patch across midpoint (100, 0, 24): MUST refuse shortcut! */
+        fire_e->inuse = true; fire_e->solid = SOLID_TRIGGER; fire_e->dmg = 10;
+        fire_e->s.effects = EF_FLAMETHROWER;
+        VectorSet(fire_e->s.origin, 100, 0, 24);
+        jb_fire_frame = -1; jb_fire_cache_time = -10.0f;
+        level.framenum = 1234; level.time = 400.0f;
+        assert(!JB_NavCanWalkDirect(bot_e, a, c));
+        fire_e->inuse = false;
+        jb_fire_frame = -1; jb_fire_cache_time = -10.0f;
+
+        /* JB_EDGE_TELEPORT & JB_EDGE_CROUCH must NEVER be smoothed away even on clear floor */
+        jb_nav.nodes[n0].edges[0].move_type = JB_EDGE_TELEPORT;
+        spath[0] = n0; spath[1] = n1; spath[2] = n2;
+        slen = JB_NavSmoothPath(bot_e, spath, 3);
+        assert(slen == 3 && spath[0] == n0 && spath[1] == n1 && spath[2] == n2);
+        jb_nav.nodes[n0].edges[0].move_type = JB_EDGE_CROUCH;
+        spath[0] = n0; spath[1] = n1; spath[2] = n2;
+        slen = JB_NavSmoothPath(bot_e, spath, 3);
+        assert(slen == 3 && spath[0] == n0 && spath[1] == n1 && spath[2] == n2);
+
+        printf("  47 Hazard-aware path smoothing (hurt/fire blocked, TELEPORT/CROUCH preserved): OK!\n");
+    }
+
+    /* =====================================================================
+     * TEST 48: Downward Elevator Safety, JB_NavProbeSideClearance Polarity,
+     *          Point-Blank High-Dmg Explosive Safety & 0-Breakable O(1) Skip
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 48: Downward Elevator, Side Clearance & Breakable Safety ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *elev_e = &mock_edicts[15];
+        edict_t *pc1 = &mock_edicts[16];
+        edict_t *pc2 = &mock_edicts[17];
+        edict_t *btn_e = &mock_edicts[18];
+        edict_t *brk_e = &mock_edicts[19];
+        static jb_bot_t eb;
+        usercmd_t ucmd;
+        vec3_t wm, dir_x = { 1, 0, 0 };
+        qboolean going_up = true;
+        int ei;
+        float clr_r, clr_l;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&eb, 0, sizeof(eb));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 24;
+        mock_num_boxes = 0;
+
+        /* 48A: Downward func_train elevator (>480u shaft: z=-524..0) + unrideable >480u func_button */
+        pc1->inuse = true; pc1->classname = "path_corner"; pc1->targetname = "e_bot"; pc1->target = "e_top";
+        VectorSet(pc1->s.origin, 100.0f, 0.0f, -540.0f);
+        pc2->inuse = true; pc2->classname = "path_corner"; pc2->targetname = "e_top"; pc2->target = "e_bot";
+        VectorSet(pc2->s.origin, 100.0f, 0.0f, -16.0f);
+        elev_e->inuse = true; elev_e->classname = "func_train"; elev_e->solid = SOLID_BSP; elev_e->target = "e_bot";
+        VectorSet(elev_e->mins, 0, 0, 0); VectorSet(elev_e->maxs, 64, 64, 16);
+        VectorSet(elev_e->absmin, 100, 0, -540); VectorSet(elev_e->absmax, 164, 64, -524); /* Deck at bottom! */
+
+        /* Unrideable >480u vertical func_button lift */
+        btn_e->inuse = true; btn_e->classname = "func_button"; btn_e->solid = SOLID_BSP;
+        VectorSet(btn_e->movedir, 0, 0, 1);
+        VectorSet(btn_e->pos1, 400, 0, -560); VectorSet(btn_e->pos2, 400, 0, -20);
+        VectorSet(btn_e->mins, 0, 0, 0); VectorSet(btn_e->maxs, 48, 48, 16);
+        VectorSet(btn_e->absmin, 400, 0, -560); VectorSet(btn_e->absmax, 448, 48, -544);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_elev_map.jbk");
+        JB_NavLevelInit("unit_elev_map");
+        assert(jb_nav.num_elevators >= 2);
+        ei = JB_NavFindElevatorForEdgeEx(jb_nav.elevators[0].top_node, jb_nav.elevators[0].bot_node, &going_up);
+        assert(ei == 0 && !going_up);
+        assert(!JB_NavElevatorDeckReady(0, true)); /* Deck is at bottom -> NOT ready at top! */
+        /* Unrideable >480u func_button lift MUST NOT have a downward edge! */
+        assert(jb_nav_find_edge(jb_nav.elevators[1].top_node, jb_nav.elevators[1].bot_node) == NULL);
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorCopy(jb_nav.elevators[0].top_wait_pos, bot_e->s.origin);
+        eb.active = true; eb.profile.move_pace = 1.0f;
+        eb.path[0] = jb_nav.elevators[0].top_node;
+        eb.path[1] = jb_nav.elevators[0].bot_node;
+        eb.path_len = 2; eb.path_idx = 0;
+        level.time = 500.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &eb, 0.025f, jb_nav.elevators[0].top_pos, true, &ucmd, wm);
+        assert(ucmd.forwardmove == 0 && ucmd.sidemove == 0); /* Holds safely at top_wait_pos! */
+
+        /* Bring deck up to top -> JB_NavElevatorDeckReady(0, true) == true and bot boards! */
+        VectorSet(elev_e->absmin, 100, 0, -16); VectorSet(elev_e->absmax, 164, 64, 0);
+        assert(JB_NavElevatorDeckReady(0, true));
+        level.time = 500.2f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &eb, 0.025f, jb_nav.elevators[0].top_pos, true, &ucmd, wm);
+        assert(abs(ucmd.forwardmove) > 100 || abs(ucmd.sidemove) > 100); /* Boards deck! */
+
+        /* 48B: JB_NavProbeSideClearance polarity (+1 = RIGHT / -Y at yaw=0, -1 = LEFT / +Y at yaw=0) */
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, 24.0f);
+        mock_num_boxes = 1;
+        VectorSet(mock_boxes[0].mn, -64.0f, -44.0f, -32.0f);
+        VectorSet(mock_boxes[0].mx,  64.0f, -24.0f, 128.0f); /* Solid wall on RIGHT (-Y) */
+        clr_r = JB_NavProbeSideClearance(bot_e, 0.0f, +1.0f, 64.0f);
+        clr_l = JB_NavProbeSideClearance(bot_e, 0.0f, -1.0f, 64.0f);
+        assert(clr_r < 0.35f && clr_l > 0.90f);
+        mock_num_boxes = 0;
+
+        /* 48C: 0-breakable map executes 0 gi.trace calls; point-blank dmg>=100 explosive refused! */
+        mock_trace_override = t43_trace;
+        g_t43_mode = 6;
+        g_t43_trace_count = 0;
+        jb_rebuild_ent_caches();
+        assert(jb_num_cached_breakables == 0);
+        assert(!JB_NavFindBlockingBreakableEx(bot_e, &eb, dir_x, dir_x, NULL, NULL));
+        assert(g_t43_trace_count == 0); /* O(1) zero-trace early exit! */
+
+        brk_e->inuse = true; brk_e->classname = "func_explosive"; brk_e->solid = SOLID_BSP;
+        brk_e->takedamage = DAMAGE_YES; brk_e->health = 50; brk_e->dmg = 150;
+        VectorSet(brk_e->absmin, 32, -24, 0); VectorSet(brk_e->absmax, 56, 24, 64);
+        g_t43_breakable_ent = brk_e;
+        jb_rebuild_ent_caches();
+        jb_nav_reset_runtime_caches();
+        assert(!JB_NavFindBlockingBreakableEx(bot_e, &eb, dir_x, dir_x, NULL, NULL)); /* Point-blank suicide avoided! */
+
+        brk_e->dmg = 0; /* Non-explosive glass/crate -> safe to shoot! */
+        jb_nav_reset_runtime_caches();
+        assert(JB_NavFindBlockingBreakableEx(bot_e, &eb, dir_x, dir_x, NULL, NULL));
+
+        g_t43_mode = 0;
+        g_t43_breakable_ent = NULL;
+        mock_trace_override = NULL;
+        printf("  48 Downward elevator guard, side clearance (R=%.2f L=%.2f), 0-breakable O(1) & explosive safety: OK!\n",
+               clr_r, clr_l);
+    }
+
+    /* =====================================================================
+     * TEST 49: Natural Open-Corridor Strafe-Jump Rhythm (Tell #3)
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 49: Natural Open-Corridor Strafe-Jump Rhythm ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *en_e = &mock_edicts[2];
+        static jb_bot_t sb;
+        usercmd_t ucmd;
+        vec3_t far_goal = { 9000.0f, 200.0f, 24.0f }, wm;
+        int tick, launched = 0, combat_launched = 0;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&sb, 0, sizeof(sb));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 10;
+        mock_num_boxes = 0;
+        cvar_teamplay.value = 0.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->s.origin, 0.0f, 200.0f, 24.0f);
+        VectorSet(bot_e->velocity, 290.0f, 0.0f, 0.0f);
+        sb.active = true;
+        sb.profile.skill = 1.15f; sb.profile.move_pace = 1.0f;
+        sb.profile.movement_tech = 0.80f; sb.profile.jump_rate = 0.25f;
+        VectorSet(sb.cur_angles, 0.0f, 0.0f, 0.0f);
+        JB_ResetHumanMoveLimits(&sb);
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_sj_map.jbk");
+        JB_NavLevelInit("unit_sj_map");
+
+        /* Open straight corridor (advancing at 290 u/s): should initiate strafe-jump cleanly at 40 Hz */
+        level.time = 600.0f;
+        for (tick = 0; tick < 500; tick++)
+        {
+            level.time += 0.025f;
+            bot_e->s.origin[0] += 7.25f;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(bot_e, &sb, 0.025f, far_goal, true, &ucmd, wm);
+            if (ucmd.upmove > 200 && abs(ucmd.sidemove) >= 280)
+            {
+                launched = 1;
+                break;
+            }
+        }
+        assert(launched == 1);
+        assert(sb.strafe_jump_until > level.time);
+
+        /* Once airborne during strafe-jump: holds diagonal W+A/D air-accel & smooth yaw lead */
+        bot_e->groundentity = NULL;
+        level.time += 0.05f;
+        bot_e->s.origin[0] += 14.5f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &sb, 0.025f, far_goal, true, &ucmd, wm);
+        assert(ucmd.forwardmove == 320 && abs(ucmd.sidemove) == 320 && ucmd.upmove == 0);
+        assert(fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) > 5.0f &&
+               fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) < 25.0f);
+
+        /* Combat enemy present: NEVER triggers open-corridor strafe-jump spam */
+        bot_e->groundentity = &g_t40_world_ent;
+        en_e->inuse = true; en_e->health = 100;
+        sb.enemy = en_e; sb.strafe_jump_until = 0.0f; sb.strafe_jump_hops = 0; sb.jump_cooldown = 0.0f;
+        for (tick = 0; tick < 120; tick++)
+        {
+            level.time += 0.025f;
+            bot_e->s.origin[0] += 7.25f;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(bot_e, &sb, 0.025f, far_goal, true, &ucmd, wm);
+            if (ucmd.upmove > 200)
+                combat_launched = 1;
+        }
+        assert(combat_launched == 0);
+        printf("  49 Open-corridor strafe-jump rhythm (grounded launch, air W+A/D arc, combat suppression): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 42 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE & BAG-CHASE UNIT TESTS PASSED!\n");
+    printf("\nALL 49 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A UNIT TESTS PASSED!\n");
     return 0;
 }
