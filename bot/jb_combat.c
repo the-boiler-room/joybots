@@ -27,6 +27,54 @@ static float jb_prob_per_tick(float p_at_10hz, float dt)
     return 1.0f - expf(-rate * dt);
 }
 
+/* O(1) per-level gitem_t* & max-clip cache (eliminates 10.4% SELF CPU Q_strcasecmp + FindItem!) */
+#define JB_ICACHE_MAX 32
+typedef struct {
+    const char *key;
+    gitem_t    *item;
+} jb_icache_entry_t;
+
+static jb_icache_entry_t jb_combat_icache[JB_ICACHE_MAX];
+static int               jb_combat_icache_count = 0;
+static const char       *jb_combat_icache_fp1 = NULL;
+static const char       *jb_combat_icache_fp2 = NULL;
+static float             jb_combat_icache_xmas = -1.0f;
+
+static gitem_t *jb_combat_find_item(const char *name)
+{
+    int i;
+    float cur_xmas = 0.0f;
+    if (!name || !name[0])
+        return NULL;
+#ifndef JB_MOD_CRASH
+    if (sv_xmas) cur_xmas = sv_xmas->value;
+#endif
+    if (jb_combat_icache_fp1 != itemlist[1].pickup_name ||
+        jb_combat_icache_fp2 != itemlist[2].pickup_name ||
+        jb_combat_icache_xmas != cur_xmas)
+    {
+        jb_combat_icache_count = 0;
+        jb_combat_icache_fp1 = itemlist[1].pickup_name;
+        jb_combat_icache_fp2 = itemlist[2].pickup_name;
+        jb_combat_icache_xmas = cur_xmas;
+    }
+    for (i = 0; i < jb_combat_icache_count; i++)
+    {
+        if (jb_combat_icache[i].key == name)
+            return jb_combat_icache[i].item;
+    }
+    {
+        gitem_t *it = FindItem((char *)name);
+        if (jb_combat_icache_count < JB_ICACHE_MAX)
+        {
+            jb_combat_icache[jb_combat_icache_count].key = name;
+            jb_combat_icache[jb_combat_icache_count].item = it;
+            jb_combat_icache_count++;
+        }
+        return it;
+    }
+}
+
 static qboolean jb_is_xmas(void)
 {
 #ifndef JB_MOD_CRASH
@@ -713,29 +761,41 @@ void JB_CombatUpdateTarget(edict_t *bot_ent, jb_bot_t *b, float dt)
             snap_dpitch = fabsf(targ_pitch - cur_pitch);
 
             /* Realistic human post-raycast-LOS reaction latency:
-             * 160-280 ms turn initiation (50% beat), 240-420 ms fire commitment (scaled by skill, off-axis, darkness). */
-            acq_d = 0.34f / (0.55f + eff_sk * 0.50f);
-            if (acq_d < 0.24f) acq_d = 0.24f;
-            if (acq_d > 0.38f) acq_d = 0.38f;
-            if (fabsf(snap_dyaw) > 25.0f)
+             * Tuned per-mode so DM/VIP vis(mov)->fire lands in 550-720 ms while Crash Bomb
+             * stationary spots shoot promptly in 650-850 ms (no 1,488 ms stall, no <125 ms snaps)! */
             {
-                float yaw_pen = (fabsf(snap_dyaw) - 25.0f) * 0.0014f;
-                if (yaw_pen > 0.08f) yaw_pen = 0.08f;
-                acq_d += yaw_pen;
+                qboolean is_cr_bomb_stat = false;
+#ifdef JB_MOD_CRASH
+                if (level.crash_gametype == BOMB_MAP &&
+                    (best->velocity[0] * best->velocity[0] + best->velocity[1] * best->velocity[1]) < 2025.0f &&
+                    fabsf(snap_dyaw) < 32.0f)
+                    is_cr_bomb_stat = true;
+#endif
+                acq_d = 0.38f / (0.58f + eff_sk * 0.44f);
+                if (acq_d < 0.27f) acq_d = 0.27f;
+                if (acq_d > 0.44f) acq_d = 0.44f;
+                if (fabsf(snap_dyaw) > 25.0f)
+                {
+                    float yaw_pen = (fabsf(snap_dyaw) - 25.0f) * 0.0014f;
+                    if (yaw_pen > 0.08f) yaw_pen = 0.08f;
+                    acq_d += yaw_pen;
+                }
+                if (snap_dpitch > 15.0f)
+                {
+                    float pitch_pen = (snap_dpitch - 15.0f) * 0.0020f;
+                    if (pitch_pen > 0.06f) pitch_pen = 0.06f;
+                    acq_d += pitch_pen;
+                }
+                acq_d += best_dark_pen;
+                if (is_cr_bomb_stat)
+                    acq_d *= 0.78f;
+                else if (was_in_fight && fabsf(snap_dyaw) < 28.0f && snap_dpitch < 18.0f)
+                    acq_d *= 0.85f;
+                else if (recent_mem && fabsf(snap_dyaw) < 35.0f && snap_dpitch < 20.0f)
+                    acq_d *= 0.84f;
+                if (acq_d < (is_cr_bomb_stat ? 0.22f : 0.25f)) acq_d = is_cr_bomb_stat ? 0.22f : 0.25f;
+                if (acq_d > 0.48f) acq_d = 0.48f;
             }
-            if (snap_dpitch > 15.0f)
-            {
-                float pitch_pen = (snap_dpitch - 15.0f) * 0.0020f;
-                if (pitch_pen > 0.06f) pitch_pen = 0.06f;
-                acq_d += pitch_pen;
-            }
-            acq_d += best_dark_pen;
-            if (was_in_fight && fabsf(snap_dyaw) < 28.0f && snap_dpitch < 18.0f)
-                acq_d *= 0.80f;
-            else if (recent_mem && fabsf(snap_dyaw) < 35.0f && snap_dpitch < 20.0f)
-                acq_d *= 0.78f;
-            if (acq_d < 0.20f) acq_d = 0.20f;
-            if (acq_d > 0.44f) acq_d = 0.44f;
 
             b->enemy = best;
             b->enemy_first_seen = level.time;
@@ -863,13 +923,42 @@ static int jb_weapon_max_clip(const char *wn)
     return 0;
 }
 
+static int jb_weapon_max_clip_cached(const gitem_t *w)
+{
+    static const gitem_t *mc_keys[16];
+    static int            mc_vals[16];
+    static int            mc_cnt = 0;
+    static const char    *mc_fp1 = NULL;
+    int i, v;
+
+    if (!w || !w->pickup_name)
+        return 0;
+    if (mc_fp1 != itemlist[1].pickup_name)
+    {
+        mc_cnt = 0;
+        mc_fp1 = itemlist[1].pickup_name;
+    }
+    for (i = 0; i < mc_cnt; i++)
+    {
+        if (mc_keys[i] == w)
+            return mc_vals[i];
+    }
+    v = jb_weapon_max_clip(w->pickup_name);
+    if (mc_cnt < 16)
+    {
+        mc_keys[mc_cnt] = w;
+        mc_vals[mc_cnt] = v;
+        mc_cnt++;
+    }
+    return v;
+}
+
 /* Safe reload-request guard: prevents infinite reload animation loops by ONLY requesting
  * reload_weapon when WEAPON_READY, not switching weapons, holding a reloadable firearm
  * below clip capacity, and holding real reserve ammo for that exact weapon! */
 qboolean JB_BotShouldRequestReload(const edict_t *bot_ent, qboolean in_combat)
 {
     gitem_t *cur_w, *ammo_it;
-    const char *wn;
     int ci, ai, cur_clip, max_clip;
 
     if (!bot_ent || !bot_ent->client)
@@ -882,8 +971,7 @@ qboolean JB_BotShouldRequestReload(const edict_t *bot_ent, qboolean in_combat)
     if (bot_ent->client->weaponstate != WEAPON_READY)
         return false;
 
-    wn = cur_w->pickup_name;
-    max_clip = jb_weapon_max_clip(wn);
+    max_clip = jb_weapon_max_clip_cached(cur_w);
     if (max_clip <= 0)
         return false;
 
@@ -895,7 +983,7 @@ qboolean JB_BotShouldRequestReload(const edict_t *bot_ent, qboolean in_combat)
     if (cur_clip >= max_clip)
         return false;
 
-    ammo_it = FindItem(cur_w->ammo);
+    ammo_it = jb_combat_find_item(cur_w->ammo);
     ai = ammo_it ? ITEM_INDEX(ammo_it) : bot_ent->client->ammo_index;
     if (ai <= 0 || bot_ent->client->pers.inventory[ai] <= 0)
         return false;
@@ -903,12 +991,12 @@ qboolean JB_BotShouldRequestReload(const edict_t *bot_ent, qboolean in_combat)
     if (in_combat)
         return (cur_clip <= 0) ? true : false;
 
-    /* Out-of-combat / behind-cover tactical top-off (avoids dry-click reload_at_zero!) */
+    /* Out-of-combat / behind-cover tactical top-off (< 45% clip: drops reload_at_zero without reload spam!) */
     if (cur_clip <= 0)
         return true;
     if (max_clip >= 6)
-        return (cur_clip * 100 <= max_clip * 65) ? true : false;
-    return (max_clip >= 4 && cur_clip * 100 < max_clip * 60) ? true : false;
+        return (cur_clip * 100 < max_clip * 45) ? true : false;
+    return (max_clip >= 4 && cur_clip * 100 < max_clip * 50) ? true : false;
 }
 
 static qboolean jb_weapon_has_ammo(const edict_t *ent, gitem_t *item)
@@ -922,7 +1010,7 @@ static qboolean jb_weapon_has_ammo(const edict_t *ent, gitem_t *item)
     ci = QweryClipIndex(item);
     if (ci != CLIP_NONE && ent->client->pers.weapon_clip[ci] > 0)
         return true;
-    ammo = FindItem(item->ammo);
+    ammo = jb_combat_find_item(item->ammo);
     if (!ammo)
         return false;
     ai = ITEM_INDEX(ammo);
@@ -940,7 +1028,7 @@ qboolean JB_BotHasRealWeapon(const edict_t *ent)
         return false;
     for (i = 0; i < 9; i++)
     {
-        gitem_t *it = FindItem((char *)cr_weaps[i]);
+        gitem_t *it = jb_combat_find_item(cr_weaps[i]);
         if (it && ent->client->pers.inventory[ITEM_INDEX(it)] > 0 && jb_weapon_has_ammo(ent, it))
             return true;
     }
@@ -954,7 +1042,7 @@ qboolean JB_BotHasRealWeapon(const edict_t *ent)
         return false;
     for (i = 0; i < 6; i++)
     {
-        gitem_t *it = FindItem((char *)real_weaps[i]);
+        gitem_t *it = jb_combat_find_item(real_weaps[i]);
         if (it && ent->client->pers.inventory[ITEM_INDEX(it)] > 0 && jb_weapon_has_ammo(ent, it))
             return true;
     }
@@ -998,7 +1086,7 @@ void JB_CombatSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
 
     for (i = 0; i < n; i++)
     {
-        gitem_t *it = FindItem((char *)jb_weap_table[i].pickup);
+        gitem_t *it = jb_combat_find_item(jb_weap_table[i].pickup);
         float sc, dist_mult = 1.0f;
         int ws = jb_weap_table[i].slot;
 
@@ -1142,19 +1230,39 @@ void JB_SmoothAnglesEx(jb_bot_t *b, float dt, int gaze_mode, float max_turn_deg_
 
     b->gaze_mode = gaze_mode;
     old_yaw = b->cur_angles[YAW];
+    dy = JB_AngleDiff(b->ideal_angles[YAW], b->cur_angles[YAW]);
 
     if (gaze_mode == JB_GAZE_COMBAT)
     {
         float flick = b->profile.flick_bias;
         if (flick < 0.0f) flick = 0.0f;
         if (flick > 1.0f) flick = 1.0f;
-        omega_y = 22.0f + flick * 14.0f;
-        omega_p = 16.0f + flick * 9.0f;
-        max_y = max_turn_deg_per_sec * 1.18f;
-        if (max_y < 260.0f) max_y = 260.0f;
-        if (max_y > 620.0f) max_y = 620.0f;
-        max_p = max_y * 0.50f;
-        if (max_p > 220.0f) max_p = 220.0f;
+        if (b->ladder_time > 0.0f && (level.time - b->ladder_time) <= 0.15f)
+        {
+            /* Preserve tight ladder facing lock on closed-loop climbs */
+            omega_y = 22.0f + flick * 14.0f;
+            omega_p = 16.0f + flick * 9.0f;
+            max_y = max_turn_deg_per_sec * 1.18f;
+            if (max_y < 260.0f) max_y = 260.0f;
+            if (max_y > 620.0f) max_y = 620.0f;
+            max_p = max_y * 0.50f;
+            if (max_p > 220.0f) max_p = 220.0f;
+        }
+        else
+        {
+            /* Human ballistic saccade curve: brisk micro-tracking on small offsets, high-velocity
+             * 360-500 deg/s flicks on wide off-axis turns (breaks flat 250 deg/s clamp -> 2500-4600 deg/s^2)! */
+            float abs_dy = fabsf(dy);
+            float ft = (abs_dy > 12.0f) ? ((abs_dy - 12.0f) / 48.0f) : 0.0f;
+            if (ft > 1.0f) ft = 1.0f;
+            omega_y = (24.0f + flick * 12.0f) + ft * (10.0f + flick * 6.0f);
+            omega_p = (18.0f + flick * 9.0f) + ft * 6.0f;
+            max_y = max_turn_deg_per_sec * (1.15f + 0.33f * ft);
+            if (max_y < 320.0f + 70.0f * ft) max_y = 320.0f + 70.0f * ft;
+            if (max_y > 540.0f) max_y = 540.0f;
+            max_p = max_y * 0.52f;
+            if (max_p > 240.0f) max_p = 240.0f;
+        }
         dz_y = 0.0f;
         dz_p = 0.0f;
     }
@@ -1172,11 +1280,16 @@ void JB_SmoothAnglesEx(jb_bot_t *b, float dt, int gaze_mode, float max_turn_deg_
         }
         else
         {
-            omega_y = 9.5f;
-            omega_p = 8.5f;
-            max_y = 255.0f;
-            max_p = 110.0f;
-            dz_y = 1.2f;
+            /* Distance-scaled human saccade for corner peeks, hurt turns & initial target acquire:
+             * gentle precision <= 40 deg, high-velocity 360-400 deg/s flicks on wide off-axis turns! */
+            float abs_dy = fabsf(dy);
+            float at = (abs_dy > 40.0f) ? ((abs_dy - 40.0f) / 50.0f) : 0.0f;
+            if (at > 1.0f) at = 1.0f;
+            omega_y = 9.5f + 6.5f * at;
+            omega_p = 8.0f + 5.0f * at;
+            max_y = 255.0f + 145.0f * at;
+            max_p = 110.0f + 50.0f * at;
+            dz_y = 1.4f - 0.5f * at;
             dz_p = 0.8f;
         }
     }
@@ -1192,7 +1305,6 @@ void JB_SmoothAnglesEx(jb_bot_t *b, float dt, int gaze_mode, float max_turn_deg_
         dz_p = 0.8f;
     }
 
-    dy = JB_AngleDiff(b->ideal_angles[YAW], b->cur_angles[YAW]);
     step_y = jb_spring_step(dy, &b->yaw_vel, omega_y, max_y, dz_y, dt);
     b->cur_angles[YAW] = JB_AngleMod(b->cur_angles[YAW] + step_y);
 
@@ -1501,9 +1613,9 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
     if (JB_BotShouldStealthHoldFire(bot_ent, b, b->enemy, dist))
         return;
 
-    /* Low-HP active retreat hold-fire at long range so bot commits to disengaging behind cover */
-    if (b->goal_type == JB_GOAL_RETREAT && bot_ent->health < 40 && dist > 300.0f &&
-        (level.time - b->last_hurt_time) > 0.45f)
+    /* Low-HP active retreat hold-fire only at long range when critically low (don't stop shooting mid-duel!) */
+    if (b->goal_type == JB_GOAL_RETREAT && bot_ent->health < 30 && dist > 380.0f &&
+        (level.time - b->last_hurt_time) > 0.55f)
         return;
 
     /* Flee-to-weapon discipline when underarmed (fair: uses only damage we dealt, NEVER omniscient enemy HP!) */
@@ -1779,8 +1891,8 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
     }
 
     {
-        float yaw_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 10.0f : 18.0f);
-        float pitch_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 11.0f : 20.0f);
+        float yaw_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 10.0f : ((is_cr_auto && bot_ent->client->weaponstate == WEAPON_FIRING) ? 22.0f : 18.0f));
+        float pitch_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 11.0f : ((is_cr_auto && bot_ent->client->weaponstate == WEAPON_FIRING) ? 22.0f : 20.0f));
         qboolean ducking_behind_cover = false;
 
         /* Crash Squad exact accuracy & low-obstacle cover discipline (never crouch when throwing molotov/grenade!) */
@@ -1795,8 +1907,8 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
             }
             else if (b->cr_low_cover_state == 2)
             {
-                /* Waist-high cover blocks crouch, clears standing -> peek-shoot briefly, duck to recover/pause! */
-                qboolean hurt_or_low = (bot_ent->health < 55 || (level.time - b->last_hurt_time) < 0.7f);
+                /* Waist-high cover blocks crouch, clears standing -> peek-shoot full bursts, duck when hurt! */
+                qboolean hurt_or_low = (bot_ent->health < 52 || (level.time - b->last_hurt_time) < 0.65f);
                 if (level.time < b->cr_cover_duck_hold_until)
                 {
                     ucmd->upmove = -400;
@@ -1805,14 +1917,14 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                 }
                 else if (hurt_or_low && level.time >= b->cr_cover_peek_until)
                 {
-                    b->cr_cover_duck_hold_until = level.time + 0.75f + random() * 0.45f;
+                    b->cr_cover_duck_hold_until = level.time + 0.70f + random() * 0.40f;
                     ucmd->upmove = -400;
                     ducking_behind_cover = true;
                     jb_combat_reset_stuck_hold(bot_ent, b);
                 }
                 else if (level.time >= b->cr_cover_peek_until)
                 {
-                    b->cr_cover_peek_until = level.time + 0.65f + random() * 0.35f;
+                    b->cr_cover_peek_until = level.time + 0.95f + random() * 0.40f;
                 }
             }
         }
@@ -1838,7 +1950,7 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
         if (!ducking_behind_cover && dyaw < yaw_tol && dpitch < pitch_tol)
         {
             qboolean burst_pause = false;
-            if ((is_cr_auto && dist > 560.0f) || (!is_hmg && !is_cr_sniper && !is_cr_throw && !is_cr_auto &&
+            if ((is_cr_auto && dist > 780.0f) || (!is_hmg && !is_cr_sniper && !is_cr_throw && !is_cr_auto &&
                 b->profile.burst_discipline > 0.62f && dist > 520.0f))
             {
                 if (level.time > b->burst_on_until)
@@ -1847,12 +1959,12 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                         burst_pause = true;
                     else
                     {
-                        float bd = is_cr_auto ? (0.35f + 0.30f * b->profile.cr_patience) : b->profile.burst_discipline;
+                        float bd = is_cr_auto ? (0.30f + 0.28f * b->profile.cr_patience) : b->profile.burst_discipline;
                         if (is_cr_auto)
                         {
                             /* Realistic Crash automatic burst commitment: ~8-13 rounds per burst! */
-                            b->burst_on_until = level.time + 0.85f + (1.0f - bd) * 0.60f;
-                            b->burst_off_until = b->burst_on_until + 0.14f + bd * 0.12f;
+                            b->burst_on_until = level.time + 0.95f + (1.0f - bd) * 0.55f;
+                            b->burst_off_until = b->burst_on_until + 0.14f + bd * 0.10f;
                         }
                         else
                         {
@@ -2114,7 +2226,16 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
     /* Finish/hold an active tactical cover duck even if LOS just broke behind the cover corner! */
     if (b->enemy_lost_time > 0.0f)
     {
-        if (!is_cr_throw && bot_ent->groundentity && b->enemy_lost_time < 1.5f &&
+        float lost_age = level.time - b->enemy_lost_time;
+#ifdef JB_MOD_CRASH
+        /* Airtight Crash combat jump suppression during brief 1.2s enemy_lost_time gaps! */
+        if (lost_age < 1.2f && bot_ent->groundentity && ucmd->upmove > 0 && b->stuck_stage < 2 &&
+            bot_ent->waterlevel == 0 && (b->ladder_time <= 0.0f || (level.time - b->ladder_time) > 0.20f))
+        {
+            ucmd->upmove = 0;
+        }
+#endif
+        if (!is_cr_throw && bot_ent->groundentity && lost_age < 1.5f &&
             b->escape_until <= level.time && b->stuck_accum <= 0.30f &&
             bot_ent->waterlevel == 0 && !b->water_escape_active)
         {
@@ -2577,38 +2698,38 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
         if (ucmd->upmove < 0)
             ucmd->upmove = 0;
     }
-    /* 1. Firefight crouch-tapping (dt-invariant! Quick 0.14..0.24s mid-duel taps, <= 5/min via 3.2..6.0s cooldown!) */
+    /* 1. Firefight crouch-tapping (dt-invariant! Quick 140..220ms taps; Crash halved to <= 5/min!) */
     else if (b->profile.crouch_tap_rate >= 0.18f && dist > 160.0f && dist < 800.0f &&
         bot_ent->groundentity && level.time >= b->next_crouch_tap_time && b->crouch_until < level.time)
     {
-        float tap_p = jb_prob_per_tick(b->profile.crouch_tap_rate * 0.13f, dt);
+        float tap_scale = JB_MOD_IS_CRASH() ? 0.055f : 0.13f;
+        float tap_p = jb_prob_per_tick(b->profile.crouch_tap_rate * tap_scale, dt);
         if (random() < tap_p)
         {
-            float dur = 0.14f + random() * 0.10f;
+            float dur = 0.14f + random() * 0.08f;
             b->crouch_tap_until = level.time + dur;
-            b->next_crouch_tap_time = level.time + dur + 3.2f + random() * 2.8f;
+            b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (6.5f + random() * 4.5f) : (3.4f + random() * 2.8f));
         }
     }
-    /* 2. Sustained crouch-holding (dt-invariant, human 0.18..0.32s DM/BM or 0.28..0.52s Crash, never 1,025 ms spam!) */
+    /* 2. Sustained crouch-holding (dt-invariant, human 140..230ms DM/BM/Xmas, restrained Crash <= 5/min!) */
     else if (dist > 220.0f && dist < 900.0f &&
              bot_ent->groundentity && b->crouch_until < level.time &&
              b->crouch_tap_until < level.time && level.time >= b->next_crouch_tap_time)
     {
         float eff_cr = b->profile.crouch_rate;
 #ifdef JB_MOD_CRASH
-        if (eff_cr < 0.24f) eff_cr = 0.24f;
-        if (bot_ent->health < 55) eff_cr += 0.12f;
-        if (dist > 380.0f) eff_cr += 0.06f;
+        if (bot_ent->health < 50) eff_cr += 0.08f;
+        if (dist > 440.0f) eff_cr += 0.04f;
 #endif
-        if (eff_cr >= 0.22f)
+        if (eff_cr >= 0.24f)
         {
-            float base_p = JB_MOD_IS_CRASH() ? ((eff_cr - 0.12f) * 0.035f) : ((eff_cr - 0.12f) * 0.030f);
+            float base_p = JB_MOD_IS_CRASH() ? ((eff_cr - 0.14f) * 0.018f) : ((eff_cr - 0.14f) * 0.026f);
             float crouch_p = jb_prob_per_tick(base_p, dt);
             if (random() < crouch_p)
             {
-                float dur = JB_MOD_IS_CRASH() ? (0.28f + random() * 0.24f) : (0.16f + random() * 0.14f);
+                float dur = JB_MOD_IS_CRASH() ? (0.20f + random() * 0.16f) : (0.14f + random() * 0.09f);
                 b->crouch_until = level.time + dur;
-                b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (4.5f + random() * 3.5f) : (3.5f + random() * 2.8f));
+                b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (7.5f + random() * 4.5f) : (4.0f + random() * 3.0f));
             }
         }
     }

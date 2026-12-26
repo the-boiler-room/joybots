@@ -4737,10 +4737,10 @@ int main(void)
         /* Full Crash m4a1 clip (30) -> false! */
         c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 30;
         assert(JB_BotShouldRequestReload(c1, false) == false);
-        /* Tactical top-off (18/30 = 60% <= 65%) -> true; 24/30 (80%) -> false! */
-        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 18;
+        /* Tactical top-off (12/30 = 40% < 45%) -> true; 18/30 (60%) -> false (no cover-reload spam!) */
+        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 12;
         assert(JB_BotShouldRequestReload(c1, false) == true);
-        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 24;
+        c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 18;
         assert(JB_BotShouldRequestReload(c1, false) == false);
         /* Dry clip + ZERO reserve -> false! */
         c1->client->pers.weapon_clip[QweryClipIndex(FindItem("m4a1"))] = 0;
@@ -6294,7 +6294,7 @@ int main(void)
 
         /* 44B: Arrived cover_duck hold EVEN when enemy_lost_time > 0 resets stuck timers & stays crouched */
         jb_bots[0].cr_low_cover_state = 0;
-        jb_bots[0].enemy_lost_time = 0.25f;
+        jb_bots[0].enemy_lost_time = level.time - 0.25f;
         VectorCopy(b_ent->s.origin, jb_bots[0].cover_duck_pos);
         jb_bots[0].cover_duck_until = level.time + 0.90f;
         jb_bots[0].stuck_ref_time = level.time - 2.5f;
@@ -6344,12 +6344,87 @@ int main(void)
                c1, c2, c3, c4);
     }
 
+    /* =========================================================================
+     * TEST 45: Phase 2D — Cached Items, enemy_lost_time Duration Fix & Ballistic Aim
+     * ========================================================================= */
+    printf("\n=== TEST 45: Phase 2D — Cached Items, enemy_lost_time Fix & Ballistic Aim ===\n");
+    {
+        edict_t *b_ent, *e_ent;
+        usercmd_t ucmd45;
+        float peak_combat_rate = 0.0f, peak_alert_rate = 0.0f;
+        int tick;
+
+        reset_world(BOMB_MAP);
+        level.time = 500.0f;
+        b_ent = setup_player(0, 2, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e_ent = setup_player(1, 1, false, CRASH_NORMAL, 520.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "awsm", "awsmAmmo", 5, 15);
+        equip_weapon(b_ent, "dragunov", "dragAmmo", 30, 60);
+        assert(JB_BotHasRealWeapon(b_ent) == true);
+
+        /* 45A: Sniper-leaning persona adopts AWSM on medium/long sightline (520u) via cached items */
+        jb_bots[0].profile.cr_w[JB_CR_W_AWSM] = 0.25f;
+        jb_bots[0].profile.cr_w[JB_CR_W_DRAGUNOV] = 0.45f;
+        jb_bots[0].enemy = e_ent;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].next_weap_switch = 0.0f;
+        b_ent->client->weaponstate = WEAPON_READY;
+        assert(JB_CrashSelectWeapon(b_ent, &jb_bots[0], 520.0f) == true);
+        assert(b_ent->client->pers.weapon == FindItem("awsm"));
+
+        /* 45B: enemy_lost_time is a level.time timestamp (500.0f): lost_age = 0.35s < 1.2s MUST hold
+         * cover AND suppress Crash combat jump (old bug compared timestamp 500.0f < 1.5f -> always false!) */
+        jb_bots[0].enemy_lost_time = level.time;
+        level.time += 0.35f;
+        VectorCopy(b_ent->s.origin, jb_bots[0].cover_duck_pos);
+        jb_bots[0].cover_duck_until = level.time + 0.80f;
+        jb_bots[0].stuck_stage = 0;
+        memset(&ucmd45, 0, sizeof(ucmd45));
+        ucmd45.forwardmove = 320;
+        ucmd45.upmove = 280;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd45);
+        assert(ucmd45.upmove == -400 && ucmd45.forwardmove == 0);
+
+        /* 45C: Ballistic aim ceiling breaks old flat 255 deg/s clamp on wide 70 deg off-axis turns */
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].ideal_angles[YAW] = 70.0f;
+        jb_bots[0].yaw_vel = 0.0f;
+        jb_bots[0].ladder_time = 0.0f;
+        jb_bots[0].profile.flick_bias = 0.65f;
+        for (tick = 0; tick < 8; tick++)
+        {
+            float prev = jb_bots[0].cur_angles[YAW];
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_COMBAT, 380.0f);
+            {
+                float r = fabsf(JB_AngleDiff(jb_bots[0].cur_angles[YAW], prev)) / 0.025f;
+                if (r > peak_combat_rate) peak_combat_rate = r;
+            }
+        }
+        assert(peak_combat_rate > 340.0f && peak_combat_rate <= 545.0f);
+
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].ideal_angles[YAW] = 80.0f;
+        jb_bots[0].yaw_vel = 0.0f;
+        for (tick = 0; tick < 8; tick++)
+        {
+            float prev = jb_bots[0].cur_angles[YAW];
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_ALERT, 380.0f);
+            {
+                float r = fabsf(JB_AngleDiff(jb_bots[0].cur_angles[YAW], prev)) / 0.025f;
+                if (r > peak_alert_rate) peak_alert_rate = r;
+            }
+        }
+        assert(peak_alert_rate > 280.0f && peak_alert_rate <= 405.0f);
+        printf("  45 Phase 2D cached items (AWSM pick), enemy_lost_time=500s fix & ballistic aim (combat=%.0f alert=%.0f deg/s): OK!\n",
+               peak_combat_rate, peak_alert_rate);
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 44 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 45 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

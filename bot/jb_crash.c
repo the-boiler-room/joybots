@@ -130,6 +130,42 @@ static qboolean jb_cr_point_in_box(const vec3_t p, const vec3_t mins, const vec3
             p[2] >= mins[2] - pad - 24.0f && p[2] <= maxs[2] + pad + 24.0f);
 }
 
+/* O(1) pointer-keyed FindItem cache (invalidated automatically if itemlist mutates in tests/map change) */
+static gitem_t *jb_cr_find_item(const char *name)
+{
+    static const char *cached_i1 = NULL;
+    static const char *cached_i2 = NULL;
+    static const char *keys[32];
+    static gitem_t    *vals[32];
+    static int         count = 0;
+    const char *i1 = itemlist[1].pickup_name;
+    const char *i2 = itemlist[2].pickup_name;
+    int i;
+    gitem_t *res;
+
+    if (!name || !name[0])
+        return NULL;
+    if (i1 != cached_i1 || i2 != cached_i2)
+    {
+        cached_i1 = i1;
+        cached_i2 = i2;
+        count = 0;
+    }
+    for (i = 0; i < count; i++)
+    {
+        if (keys[i] == name)
+            return vals[i];
+    }
+    res = FindItem((char *)name);
+    if (count < 32)
+    {
+        keys[count] = name;
+        vals[count] = res;
+        count++;
+    }
+    return res;
+}
+
 static qboolean jb_cr_weapon_ammo_counts(const edict_t *ent, const char *weap_name, const char *ammo_name,
                                          int *clip_out, int *inv_out)
 {
@@ -140,7 +176,7 @@ static qboolean jb_cr_weapon_ammo_counts(const edict_t *ent, const char *weap_na
     if (inv_out)  *inv_out = 0;
     if (!ent || !ent->client || !weap_name)
         return false;
-    it = FindItem((char *)weap_name);
+    it = jb_cr_find_item(weap_name);
     if (!it)
         return false;
     if (ent->client->pers.inventory[ITEM_INDEX(it)] <= 0)
@@ -151,7 +187,7 @@ static qboolean jb_cr_weapon_ammo_counts(const edict_t *ent, const char *weap_na
         return true;
     }
 
-    am = FindItem((char *)ammo_name);
+    am = jb_cr_find_item(ammo_name);
     if (am)
         inv_ammo = ent->client->pers.inventory[ITEM_INDEX(am)];
     clip_idx = QweryClipIndex(it);
@@ -1099,7 +1135,8 @@ void JB_CrashOnRadio(edict_t *sender, const char *channel)
     if (JB_IsBot(sender))
     {
         jb_bot_t *sb = JB_GetBot(sender);
-        if (sb && sb->enemy && sb->enemy_lost_time <= 1.0f)
+        if (sb && sb->enemy &&
+            (sb->enemy_lost_time <= 0.0f || (level.time - sb->enemy_lost_time) <= 1.0f))
             VectorCopy(sb->enemy_last_pos, target_origin);
         else if (ord == JB_CR_RADIO_ICENEMY)
             VectorMA(sender->s.origin, 260.0f, fwd, target_origin);
@@ -1709,7 +1746,8 @@ qboolean JB_CrashHasNearbyEnemyThreat(const edict_t *bot_ent, const jb_bot_t *b,
             continue;
         tb = JB_GetBot(te);
         if (!tb) continue;
-        if (tb->enemy && tb->enemy_lost_time <= 0.5f)
+        if (tb->enemy &&
+            (tb->enemy_lost_time <= 0.0f || (level.time - tb->enemy_lost_time) <= 0.5f))
         {
             float d = jb_cr_dist3d(tb->enemy_last_pos, point);
             if (d <= radius)
@@ -1744,16 +1782,16 @@ qboolean JB_CrashShouldDeferPlant(edict_t *bot_ent, jb_bot_t *b, const jb_crash_
     /* Visible enemy: defer & fight if solo, hurt, or enemy is within active firefight range! */
     if (enemy_vis)
     {
-        if (cover_mates == 0 && threat_d < 1100.0f)
+        if (cover_mates == 0 && threat_d < 980.0f)
             return true;
-        if (threat_d < 720.0f || (level.time - b->last_hurt_time) < 2.0f)
+        if (threat_d < 620.0f || (level.time - b->last_hurt_time) < 2.0f)
             return true;
     }
 
     /* Recent nearby enemy (no direct LOS yet): wire cr_plant_drive so bold planters don't stall on distant cues! */
     if (cover_mates == 0)
     {
-        float solo_defer_r = (b->profile.cr_plant_drive >= 0.55f) ? 540.0f : 720.0f;
+        float solo_defer_r = (b->profile.cr_plant_drive >= 0.55f) ? 480.0f : 640.0f;
         if (threat_d <= solo_defer_r)
             return true;
     }
@@ -2333,7 +2371,10 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
             if (bot_ent->crashType == CRASH_BOMBHOLDER)
             {
                 if (level.time < b->cr_site_sweep_until && b->threat_time > 0.0f &&
-                    (level.time - b->threat_time) < 6.0f)
+                    (level.time - b->threat_time) < 6.0f &&
+                    jb_cr_dist3d(bot_ent->s.origin, b->threat_pos) < 520.0f &&
+                    (b->cr_target_site < 0 || b->cr_target_site >= jb_nav.num_cr_bomb_sites ||
+                     JB_CrashCountCoveringTeammates(bot_ent, jb_nav.cr_bomb_sites[b->cr_target_site].center, 500.0f) == 0))
                 {
                     b->goal_type = JB_GOAL_HUNT;
                     b->goal_ent = NULL;
@@ -2589,7 +2630,8 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                             if (te == bot_ent || !JB_ModIsPlayerAlive(te) || te->client->pers.team != 1 || !JB_IsBot(te))
                                 continue;
                             tb = JB_GetBot(te);
-                            if (tb && tb->enemy && tb->enemy_lost_time <= 1.0f)
+                            if (tb && tb->enemy &&
+                                (tb->enemy_lost_time <= 0.0f || (level.time - tb->enemy_lost_time) <= 1.0f))
                             {
                                 VectorCopy(tb->enemy_last_pos, roam_pos);
                                 roam_goal_type = JB_GOAL_HUNT;
@@ -2779,7 +2821,7 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
             {
                 float round_elapsed = (jb_cr_round_start_time > 0.0f && level.time >= jb_cr_round_start_time)
                                       ? (level.time - jb_cr_round_start_time) : 0.0f;
-                float stall_timeout = 2.2f + (1.0f - p->cr_vip_pace) * 1.1f;
+                float stall_timeout = 1.7f + (1.0f - p->cr_vip_pace) * 0.8f;
                 qboolean vip_stalled = false;
                 qboolean guard_screening_ahead = (lead_guard && best_guard_prog >= 80.0f && nearest_guard_d < 560.0f) ? true : false;
                 qboolean urgent_exit;
@@ -2798,14 +2840,16 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
 
                 /* Progressive urgency: commit decisively to exit when alone, close, clear, stalled, or round runs on! */
                 urgent_exit = (alive_guards == 0 ||
-                               vip_to_esc < 820.0f ||
-                               round_elapsed >= 32.0f ||
+                               vip_to_esc < 1050.0f ||
+                               round_elapsed >= 22.0f ||
                                vip_stalled ||
                                !enemy_near_route) ? true : false;
 
                 /* Under direct enemy fire/LOS or hurt with an alive bodyguard: retreat cleanly behind guard
+                 * unless already right at extraction with healthy HP!
                  * (FAIR: NEVER peeks unseen jb_cr_vip_attacker->s.origin through walls!) */
-                if ((enemy_vis || recent_hurt) && nearest_guard)
+                if ((enemy_vis || recent_hurt) && nearest_guard &&
+                    !(vip_to_esc < 460.0f && bot_ent->health >= 55))
                 {
                     vec3_t shelter, away;
                     const edict_t *vis_threat = (b->enemy && b->enemy_lost_time <= 0.0f && JB_ModIsPlayerAlive(b->enemy)) ? b->enemy : NULL;
@@ -3129,7 +3173,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
             qboolean defer_plant = JB_CrashShouldDeferPlant(bot_ent, b, sr, jb_nav.cr_bomb_sites[b->cr_target_site].center);
             if (!defer_plant)
             {
-                gitem_t *bomb_it = FindItem("bomb");
+                gitem_t *bomb_it = jb_cr_find_item("bomb");
                 b->cr_planting = true;
                 b->stuck_accum = 0.0f;
                 b->stuck_ref_time = level.time;
@@ -3203,7 +3247,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
 
             if (!defer_defuse)
             {
-                gitem_t *def_it = FindItem("defuse");
+                gitem_t *def_it = jb_cr_find_item("defuse");
                 vec3_t to_b, angs, fwd, right, flat_ang;
 
                 b->cr_defusing = true;
@@ -3345,7 +3389,7 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             best_name = "desert";
         else
             best_name = "Crowbar";
-        it = FindItem((char *)best_name);
+        it = jb_cr_find_item(best_name);
         if (it && cur_w != it && bot_ent->client->newweapon != it)
         {
             Use_Weapon(bot_ent, it);
@@ -3375,7 +3419,7 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             cur_clip = bot_ent->client->pers.weapon_clip[ci];
         if (cur_w->ammo && cur_w->ammo[0])
         {
-            gitem_t *am = FindItem(cur_w->ammo);
+            gitem_t *am = jb_cr_find_item(cur_w->ammo);
             if (am) cur_inv = bot_ent->client->pers.inventory[ITEM_INDEX(am)];
         }
         else if (bot_ent->client->ammo_index > 0)
@@ -3469,10 +3513,14 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
                 else rmult = 1.22f - ((enemy_dist - 380.0f) / 340.0f) * 0.54f;
                 break;
             case JB_CR_W_MSG90:
+                if (enemy_dist >= 480.0f) rmult = 2.15f;
+                else if (enemy_dist <= 220.0f) rmult = 0.32f;
+                else rmult = 0.32f + ((enemy_dist - 220.0f) / 260.0f) * 1.83f;
+                break;
             case JB_CR_W_AWSM:
-                if (enemy_dist >= 540.0f) rmult = (cands[k].slot == JB_CR_W_AWSM) ? 2.10f : 1.85f;
-                else if (enemy_dist <= 240.0f) rmult = 0.28f;
-                else rmult = 0.28f + ((enemy_dist - 240.0f) / 300.0f) * ((cands[k].slot == JB_CR_W_AWSM) ? 1.82f : 1.57f);
+                if (enemy_dist >= 460.0f) rmult = 2.65f;
+                else if (enemy_dist <= 220.0f) rmult = 0.36f;
+                else rmult = 0.36f + ((enemy_dist - 220.0f) / 240.0f) * 2.29f;
                 break;
             case JB_CR_W_SHOTGUN:
                 if (enemy_dist <= 220.0f) rmult = 1.52f;
@@ -3487,8 +3535,12 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             }
 
             wpref = p->cr_w[cands[k].slot];
-            if ((cands[k].slot == JB_CR_W_AWSM || cands[k].slot == JB_CR_W_MSG90) && wpref < 0.16f)
-                wpref = 0.16f;
+            if (cands[k].slot == JB_CR_W_AWSM || cands[k].slot == JB_CR_W_MSG90)
+            {
+                float sfloor = (!in_combat || enemy_dist >= 340.0f) ? 0.36f : 0.18f;
+                if (wpref < sfloor)
+                    wpref = sfloor;
+            }
             if (wpref < 0.04f) wpref = 0.04f;
             sc = (0.35f + wpref * 1.90f) * rmult;
 
@@ -3571,7 +3623,7 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
         if (!best_name)
             best_name = "Pipe";
 
-        it = FindItem((char *)best_name);
+        it = jb_cr_find_item(best_name);
         if (it && cur_w != it && bot_ent->client->newweapon != it)
         {
             qboolean is_throw = (!Q_stricmp(best_name, "grenade") || !Q_stricmp(best_name, "molotov")) ? true : false;
