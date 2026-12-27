@@ -57,12 +57,17 @@ cvar_t *jb_ai_nade_bank;
 cvar_t *jb_ai_personas;
 cvar_t *jb_dynamic_skill;
 
-extern void  JB_CombatLevelReset(void);
-extern void  JB_CombatRecordAcousticCue(edict_t *bot_ent, jb_bot_t *b, const vec3_t sound_pos, float loudness, float now);
-extern void  JB_CombatNoteEnemyKilled(edict_t *attacker, jb_bot_t *ba, edict_t *victim);
-extern float JB_UpdateDynamicSkillStep(float cur_mult, float human_kd, float score_diff_norm, float elapsed_sec);
-extern void  JB_BrainLevelReset(void);
-extern void  JB_SquadReset(void);
+extern void     JB_CombatLevelReset(void);
+extern void     JB_ResetBotPhase3Slot(int slot);
+extern void     JB_CombatRegisterBrainSlotReset(void (*fn)(int));
+extern qboolean JB_CombatRecordAcousticCue(edict_t *bot_ent, jb_bot_t *b, const vec3_t sound_pos, float loudness, float now);
+extern qboolean JB_CombatGetAcousticPortal(int slot, vec3_t out_pos, float *out_age);
+extern void     JB_CombatNoteEnemyKilled(edict_t *attacker, jb_bot_t *ba, edict_t *victim);
+extern float    JB_UpdateDynamicSkillStep(float cur_mult, float human_kd, float score_diff_norm, float elapsed_sec);
+extern void     JB_BrainLevelReset(void);
+extern void     JB_BrainResetBotSlot(int slot);
+extern void     JB_SquadReset(void);
+extern void     JB_CrashRegisterBrainLevelReset(void (*fn)(void));
 
 static float jb_dyn_skill_last_time = 0.0f;
 static int   jb_dyn_human_kills = 0;
@@ -363,6 +368,7 @@ static void jb_purge_bot_slot_memory(int slot)
     memset(&jb_trails[slot], 0, sizeof(jb_trails[slot]));
     memset(&jb_player_track[slot], 0, sizeof(jb_player_track[slot]));
     jb_trails[slot].last_node = -1;
+    JB_ResetBotPhase3Slot(slot);
 }
 
 static void jb_disconnect_bot_slot_ex(int slot, qboolean announce);
@@ -475,6 +481,8 @@ void JB_InitGame(void)
     memset(jb_debug_hud, 0, sizeof(jb_debug_hud));
     memset(jb_debug_hud_next, 0, sizeof(jb_debug_hud_next));
     memset(jb_kpx_synced, 0, sizeof(jb_kpx_synced));
+    JB_CombatRegisterBrainSlotReset(JB_BrainResetBotSlot);
+    JB_CrashRegisterBrainLevelReset(JB_BrainLevelReset);
     JB_LoadAllPersonas();
     jb_inited = true;
 }
@@ -1455,21 +1463,39 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
         if (!is_enemy)
             continue;
 
-        /* Only alert to an enemy sound if it rises cleanly above the local acoustic floor! */
+        /* Only alert to an enemy sound if it rises cleanly above the local acoustic floor!
+         * Phase 4A P4-0a: When jb_ai_acoustics != 0, NEVER write raw through-wall sound_pos into threat_pos
+         * when portal_valid == false — stay 100% portal-pure! */
         if (sig > b->local_noise_level * 0.55f + 0.16f &&
             (d < 620.0f || sig > 0.45f) &&
             (level.time - b->threat_time) >= 1.2f)
         {
             if (!b->enemy || (level.time - b->enemy_seen_time) > 1.2f)
             {
-                VectorCopy(pos, b->threat_pos);
-                b->threat_time = level.time;
                 if (jb_ai_acoustics && jb_ai_acoustics->value != 0.0f)
-                    JB_CombatRecordAcousticCue(e, b, pos, sig, level.time);
-                if (loudness >= 0.75f && d < 620.0f && random() < b->profile.dm_third_party * 0.35f)
                 {
-                    VectorCopy(pos, b->enemy_last_pos);
-                    b->enemy_seen_time = level.time - 2.0f;
+                    vec3_t p_out;
+                    if (JB_CombatRecordAcousticCue(e, b, pos, sig, level.time) &&
+                        JB_CombatGetAcousticPortal(i, p_out, NULL))
+                    {
+                        VectorCopy(p_out, b->threat_pos);
+                        b->threat_time = level.time;
+                        if (loudness >= 0.75f && d < 620.0f && random() < b->profile.dm_third_party * 0.35f)
+                        {
+                            VectorCopy(p_out, b->enemy_last_pos);
+                            b->enemy_seen_time = level.time - 2.0f;
+                        }
+                    }
+                }
+                else
+                {
+                    VectorCopy(pos, b->threat_pos);
+                    b->threat_time = level.time;
+                    if (loudness >= 0.75f && d < 620.0f && random() < b->profile.dm_third_party * 0.35f)
+                    {
+                        VectorCopy(pos, b->enemy_last_pos);
+                        b->enemy_seen_time = level.time - 2.0f;
+                    }
                 }
             }
         }
@@ -1813,6 +1839,7 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
         jb_trails[targ_slot].was_on_ground = false;
         jb_player_track[targ_slot].kill_streak = 0;
         jb_player_track[targ_slot].slow_duration = 0.0f;
+        JB_ResetBotPhase3Slot(targ_slot);
     }
 
     if (attacker && attacker != targ && att_slot >= 0 && att_slot < MAX_CLIENTS)
@@ -2888,6 +2915,7 @@ void JB_RunFrame(void)
                 ent->client->pers.team = (b->desired_team == 1 || b->desired_team == 2) ? b->desired_team : ((c1 <= c2) ? 1 : 2);
             }
             PutClientInServer(ent);
+            JB_ResetBotPhase3Slot(i);
             ent->jb_is_bot = true;
             strcpy(ent->client->pers.netname, b->bot_netname);
             JB_ModSetClientTeamMirror(ent, ent->client->pers.team);
@@ -2933,7 +2961,10 @@ void JB_RunFrame(void)
             b->stuck_stage = 0;
             JB_NavResetBoxTrap(b, ent->s.origin);
             if (level.time >= ent->client->respawn_time + 1.3f)
+            {
+                JB_ResetBotPhase3Slot(i);
                 ucmd.buttons = BUTTON_ATTACK;
+            }
             JB_PumpChat(ent, b);
         }
 #ifndef JB_MOD_CRASH

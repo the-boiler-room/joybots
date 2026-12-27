@@ -6676,13 +6676,13 @@ int main(void)
             assert(v_suppressed < v_normal - 20.0f);
         }
 
-        /* 48B: P3-0c — Post-kill 0.22-0.32s automatic trigger follow-through + cr_low_cover_state latch! */
+        /* 48B: P3-0c — Post-kill 0.28-0.40s automatic trigger follow-through + cr_low_cover_state latch! */
         JB_CombatNoteEnemyKilled(b_ent, &jb_bots[0], e1);
         jb_bots[0].enemy = NULL;
         memset(&ucmd48, 0, sizeof(ucmd48));
         JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
         assert((ucmd48.buttons & BUTTON_ATTACK) != 0);
-        level.time += 0.38f; /* Past 0.32s follow-through -> stops firing cleanly! */
+        level.time += 0.44f; /* Past 0.40s follow-through -> stops firing cleanly! */
         memset(&ucmd48, 0, sizeof(ucmd48));
         JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
         assert((ucmd48.buttons & BUTTON_ATTACK) == 0);
@@ -6902,12 +6902,111 @@ int main(void)
                bt_caut, bt_bold);
     }
 
+    /* =========================================================================
+     * TEST 50: Phase 4A — Round Reset, Per-Slot Death/Respawn Hygiene, Pure Portal Acoustics & Mid-Spray Jump Lock
+     * ========================================================================= */
+    printf("\n=== TEST 50: Phase 4A — Round Reset, Per-Slot Hygiene, Portal-Only Acoustics & Mid-Spray Jump Lock ===\n");
+    {
+        edict_t *b_ent, *b2_ent, *e1;
+        usercmd_t ucmd50;
+        vec3_t tmp_out;
+        float tmp_age = 0.0f;
+        static jb_node_t p4_nodes[3];
+
+        /* 50A: P4-0a — JB_CrashOnRoundStart clears squad LKPs, acoustic cues, postkill & nade team cooldowns! */
+        reset_world(BOMB_MAP);
+        level.time = 800.0f;
+        b_ent  = setup_player(0, 1, true,  CRASH_NORMAL, 100.0f, 0.0f, 24.0f);
+        b2_ent = setup_player(1, 1, true,  CRASH_NORMAL, 140.0f, 0.0f, 24.0f);
+        e1     = setup_player(2, 2, false, CRASH_NORMAL, 320.0f, 80.0f, 24.0f);
+        equip_weapon(b_ent,  "m4a1", "m4a1Ammo", 30, 60);
+        equip_weapon(b2_ent, "m4a1", "m4a1Ammo", 30, 60);
+        memset(p4_nodes, 0, sizeof(p4_nodes));
+        VectorSet(p4_nodes[0].origin, 100.0f, 0.0f, 24.0f);
+        VectorSet(p4_nodes[1].origin, 220.0f, 40.0f, 24.0f);
+        VectorSet(p4_nodes[2].origin, 320.0f, 80.0f, 24.0f);
+        p4_nodes[0].num_edges = 1; p4_nodes[0].edges[0].to = 1; p4_nodes[0].edges[0].dist = 126.0f;
+        p4_nodes[1].num_edges = 1; p4_nodes[1].edges[0].to = 2; p4_nodes[1].edges[0].dist = 108.0f;
+        jb_nav.nodes = p4_nodes; jb_nav.num_nodes = 3;
+
+        JB_SquadNoteVisualContact(b_ent, e1);
+        assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], p4_nodes[2].origin, 0.85f, level.time) == true);
+        JB_CombatNoteEnemyKilled(b_ent, &jb_bots[0], e1);
+        jb_nade_bank_team_time[1] = level.time;
+        assert(jb_postkill_until[0] > level.time);
+        /* Trigger new Crash round -> ALL Round-N Phase 3 state MUST be cleared! */
+        level.time += 1.0f;
+        JB_CrashOnRoundStart();
+        assert(JB_SquadGetDelayedLKP(1, b_ent->s.origin, 1000.0f, tmp_out, &tmp_age) == false);
+        assert(JB_CombatGetAcousticPortal(0, tmp_out, &tmp_age) == false);
+        assert(jb_postkill_until[0] == 0.0f);
+        assert(jb_nade_bank_team_time[1] == 0.0f);
+
+        /* 50B: P4-0a — JB_ResetBotPhase3Slot clears ONLY the target bot's slot on death/respawn/disconnect! */
+        JB_CombatNoteEnemyKilled(b_ent,  &jb_bots[0], e1);
+        JB_CombatNoteEnemyKilled(b2_ent, &jb_bots[1], e1);
+        assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], p4_nodes[2].origin, 0.80f, level.time) == true);
+        jb_micro_states[0].mode = JB_MICRO_PEEK_HOLD;
+        jb_lc_hold_until[0] = level.time + 1.0f;
+        jb_sniper_crouch_until[0] = level.time + 1.0f;
+        jb_ff_blocked_streak[0] = 3;
+        JB_ResetBotPhase3Slot(0);
+        assert(jb_postkill_until[0] == 0.0f);
+        assert(JB_CombatGetAcousticPortal(0, tmp_out, &tmp_age) == false);
+        assert(jb_micro_states[0].mode == JB_MICRO_ENGAGE);
+        assert(jb_lc_hold_until[0] == 0.0f && jb_sniper_crouch_until[0] == 0.0f && jb_ff_blocked_streak[0] == 0);
+        assert(jb_postkill_until[1] > level.time); /* Slot 1 untouched! */
+        jb_nav.nodes = NULL; jb_nav.num_nodes = 0;
+
+        /* 50C: P4-0a — Pure portal-only acoustic threat_pos: when wall blocks LOS and no portal exists,
+         * JB_CombatUpdateTarget MUST NOT stamp raw through-wall cand->s.origin into b->threat_pos! */
+        reset_world(BOMB_MAP);
+        level.time = 820.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, 350.0f, 0.0f, 24.0f);
+        equip_weapon(e1, "m4a1", "m4a1Ammo", 30, 60);
+        e1->client->weaponstate = WEAPON_FIRING;
+        jb_bots[0].threat_time = 0.0f;
+        VectorClear(jb_bots[0].threat_pos);
+        mock_trace_hook = trace_wall_blocks_los;
+        assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], e1->s.origin, 0.85f, level.time) == false);
+        JB_CombatUpdateTarget(b_ent, &jb_bots[0], 0.025f);
+        assert(jb_bots[0].threat_time == 0.0f); /* ZERO raw through-wall sound_pos leak! */
+        mock_trace_hook = NULL;
+
+        /* 50D: P4-0b — Crash stuck_stage == 2 mid-spray jump lock (blocks jump when stuck_accum < 2.20s,
+         * allows jump escape once truly wedged >= 2.20s)! */
+        reset_world(BOMB_MAP);
+        level.time = 830.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, 320.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = e1;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].enemy_seen_time = level.time;
+        jb_bots[0].stuck_stage = 2;
+        jb_bots[0].stuck_accum = 1.50f; /* < 2.20s -> mid-spray jump MUST be blocked! */
+        memset(&ucmd50, 0, sizeof(ucmd50));
+        ucmd50.buttons = BUTTON_ATTACK;
+        ucmd50.upmove = 280;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd50);
+        assert(ucmd50.upmove == 0);
+        jb_bots[0].stuck_accum = 2.40f; /* >= 2.20s -> truly wedged bot MAY jump free! */
+        memset(&ucmd50, 0, sizeof(ucmd50));
+        ucmd50.buttons = BUTTON_ATTACK;
+        ucmd50.upmove = 280;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd50);
+        assert(ucmd50.upmove == 280);
+
+        printf("  50 Phase 4A (round-reset clears LKP/cues/nade, per-slot reset, portal-only threat_pos, stuck<2.20s jump lock): OK!\n");
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 49 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 50 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

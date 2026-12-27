@@ -33,6 +33,16 @@ static qboolean jb_br_cvar_on(cvar_t **slot, const char *name)
     return (!*slot || (*slot)->value != 0.0f) ? true : false;
 }
 
+void JB_BrainResetBotSlot(int slot)
+{
+    if (slot < 0 || slot >= MAX_CLIENTS)
+        return;
+    jb_canal_eval_next[slot] = 0.0f;
+    jb_still_pause_until[slot] = 0.0f;
+    jb_still_pause_cd[slot] = 0.0f;
+    jb_last_traffic_node[slot] = -1;
+}
+
 void JB_BrainLevelReset(void)
 {
     int i;
@@ -2111,15 +2121,15 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 !JB_NavIsGoalBlacklisted(b, -1, raid_ent, raid_pos))
             {
                 float d = VectorDistance(bot_ent->s.origin, raid_pos);
-                float team_need = 395.0f;
-                float aff_mult = 0.88f + 0.90f * b->profile.bm_raid_drive;
+                float team_need = 430.0f;
+                float aff_mult = 0.90f + 0.90f * b->profile.bm_raid_drive;
                 float deconf = 1.0f;
                 float raid_sc;
 
-                if (sitrep.mates_raiding == 0) team_need += 145.0f;
-                if (sitrep.team_size <= 3)     team_need += 55.0f;
-                if (team_cash[enemy_team] >= 60)  team_need += 85.0f;
-                if (team_cash[enemy_team] >= 120) team_need += 75.0f;
+                if (sitrep.mates_raiding == 0) team_need += 165.0f;
+                if (sitrep.team_size <= 3)     team_need += 60.0f;
+                if (team_cash[enemy_team] >= 60)  team_need += 90.0f;
+                if (team_cash[enemy_team] >= 120) team_need += 80.0f;
                 if (sitrep.score_diff < -100)
                 {
                     float def_boost = (float)(-sitrep.score_diff - 100) * 0.16f;
@@ -2140,15 +2150,15 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 raid_sc = (team_need * aff_mult * deconf) / (1.0f + d / 3200.0f);
                 if (has_hmg) raid_sc += 48.0f;
                 if (hp >= 48 && cur_cash < 120 && bag_cash == 0)
-                    raid_sc += 82.0f;
-                /* Phase 3C jb_ai_squad: Both solo AND 2-man paired raiders get strong immediate raid drive! */
+                    raid_sc += 88.0f;
+                /* Phase 3C/4A jb_ai_squad: Both solo AND 2-man paired raiders get strong immediate raid drive! */
                 if (jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad"))
                 {
                     int sq_role = jb_squad_get_bagman_role(bot_ent, NULL);
                     if (sq_role >= 2)
-                        raid_sc += 110.0f;
+                        raid_sc += 125.0f;
                     else if (sq_role == 1)
-                        raid_sc += 90.0f;
+                        raid_sc += 105.0f;
                 }
 
                 /* Clutch trailing or enemy >= 72% cashlimit -> TEAM-WIDE DESPERATION RAID SURGE (all personalities!) */
@@ -2169,7 +2179,7 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 else if ((float)cur_cash >= bank_target)
                     raid_sc *= 0.28f;
                 else if (cur_cash >= 100)
-                    raid_sc *= 0.78f;
+                    raid_sc *= 0.88f;
                 if (deposit_locked)
                     raid_sc *= 0.48f;
                 if (b->goal_type == JB_GOAL_BM_RAID_SAFE && level.time < b->goal_lock_until)
@@ -6835,10 +6845,14 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
     }
 
 #ifdef JB_MOD_CRASH
-    /* Final Crash combat jump suppression (matches jb_nav.c d4c29bb 1:1):
-     * block optional non-portal JB_EDGE_JUMP crate hops during live unobstructed firefights (<= 650u),
-     * while keeping JB_EDGE_JUMP out of LOS and at enclosed VIP_ESCAPE portals (< 140u)! */
+    /* Final Crash combat jump suppression (matches jb_nav.c b7b4015 1:1):
+     * block optional non-portal JB_EDGE_JUMP crate hops AND stuck_stage == 2 jumps during live unobstructed
+     * LOS firefights unless stuck_accum >= 2.20s, keeping enclosed VIP_ESCAPE portals (< 140u) free! */
     {
+        qboolean cr_mid_spray = (b->enemy != NULL && b->enemy->inuse && b->enemy_lost_time <= 0.0f &&
+                                 ((ucmd->buttons & BUTTON_ATTACK) ||
+                                  (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 0.35f)))
+                                ? true : false;
         qboolean cr_live_firefight = (b->enemy != NULL && b->enemy_lost_time <= 0.0f &&
                                       VectorDistance(bot_ent->s.origin, b->enemy->s.origin) <= 650.0f) ? true : false;
         qboolean cr_active_enemy = (b->enemy != NULL &&
@@ -6883,12 +6897,15 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 }
             }
         }
-        if (bot_ent->groundentity && ucmd->upmove > 0 && b->stuck_stage < 2 &&
+        if (bot_ent->groundentity && ucmd->upmove > 0 &&
+            (b->stuck_stage < 2 || (cr_mid_spray && b->stuck_accum < 2.20f)) &&
             bot_ent->waterlevel == 0 && (b->ladder_time <= 0.0f || (level.time - b->ladder_time) > 0.20f) &&
-            !cr_jump_edge && !cr_mandatory_portal &&
-            (cr_active_enemy ||
-             (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 1.4f) ||
-             (b->last_hurt_time > 0.0f && (level.time - b->last_hurt_time) < 1.0f)))
+            !cr_mandatory_portal &&
+            ((cr_mid_spray && b->stuck_accum < 2.20f) ||
+             (!cr_jump_edge &&
+              (cr_active_enemy ||
+               (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 1.4f) ||
+               (b->last_hurt_time > 0.0f && (level.time - b->last_hurt_time) < 1.0f)))))
         {
             ucmd->upmove = 0;
         }

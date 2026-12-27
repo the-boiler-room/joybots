@@ -13,6 +13,14 @@
 #include <math.h>
 #include <string.h>
 
+extern void JB_CombatLevelReset(void);
+static void (*jb_cr_brain_level_reset_cb)(void) = NULL;
+
+void JB_CrashRegisterBrainLevelReset(void (*fn)(void))
+{
+    jb_cr_brain_level_reset_cb = fn;
+}
+
 /* =========================================================================
  * Phase 3: 4 Hz Per-Team Squad Tactical Board (Compiled in BOTH KPX & Crash!)
  * - Delayed-LKP Callouts (frozen last_seen_pos, 0.45-0.90s latency, 0 wallhacks!)
@@ -700,6 +708,11 @@ void JB_CrashClearEdictPointers(void)
     jb_cr_bomb_known_t1 = false;
     memset(jb_cr_team_throw_time, 0, sizeof(jb_cr_team_throw_time));
     memset(jb_cr_team_throw_pos, 0, sizeof(jb_cr_team_throw_pos));
+    /* Phase 4A P4-0a: Clear ALL Phase 3 squad/combat/brain cross-round state on every new Crash round! */
+    JB_SquadReset();
+    JB_CombatLevelReset();
+    if (jb_cr_brain_level_reset_cb)
+        jb_cr_brain_level_reset_cb();
     jb_cr_sitrep_gen++;
 }
 
@@ -724,6 +737,11 @@ void JB_CrashLevelInit(void)
     jb_cr_bomb_known_t1 = false;
     memset(jb_cr_team_throw_time, 0, sizeof(jb_cr_team_throw_time));
     memset(jb_cr_team_throw_pos, 0, sizeof(jb_cr_team_throw_pos));
+    /* Phase 4A P4-0a: Clear ALL Phase 3 squad/combat/brain cross-round state on every new Crash round! */
+    JB_SquadReset();
+    JB_CombatLevelReset();
+    if (jb_cr_brain_level_reset_cb)
+        jb_cr_brain_level_reset_cb();
     jb_cr_sitrep_gen++;
     jb_cr_vip_last_seen_time = 0.0f;
     jb_cr_round_start_time = level.time;
@@ -972,6 +990,11 @@ void JB_CrashOnRoundStart(void)
     jb_cr_bomb_known_t1 = false;
     memset(jb_cr_team_throw_time, 0, sizeof(jb_cr_team_throw_time));
     memset(jb_cr_team_throw_pos, 0, sizeof(jb_cr_team_throw_pos));
+    /* Phase 4A P4-0a: Clear ALL Phase 3 squad/combat/brain cross-round state on every new Crash round! */
+    JB_SquadReset();
+    JB_CombatLevelReset();
+    if (jb_cr_brain_level_reset_cb)
+        jb_cr_brain_level_reset_cb();
     jb_cr_sitrep_gen++;
     jb_cr_team_bomb_site = (jb_nav.num_cr_bomb_sites > 0) ? (rand() % jb_nav.num_cr_bomb_sites) : -1;
 
