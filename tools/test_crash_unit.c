@@ -6419,12 +6419,125 @@ int main(void)
                peak_combat_rate, peak_alert_rate);
     }
 
+    /* =========================================================================
+     * TEST 46: Phase 2E — Pair-LOS Cache, VIP Hurt FOV Guard, Portal Jump Exemption & AWSM Persona Gate
+     * ========================================================================= */
+    printf("\n=== TEST 46: Phase 2E — Pair-LOS Cache, VIP Hurt FOV, Portal Jump Exemption & AWSM Gate ===\n");
+    {
+        edict_t *b_ent, *e1, *e2, *vip_e, *att_e;
+        usercmd_t ucmd46;
+        int c1, c2, c3, c4;
+        float peak_40hz_accel = 0.0f, prev_rate = 0.0f;
+        int tick;
+
+        /* 46A: 0.075s / 16u jb_los_pair_cache caches non-active candidates, invalidates on >16u move
+         * or duck, while active b->enemy ALWAYS gets fresh 40 Hz LOS! */
+        reset_world(BOMB_MAP);
+        level.time = 520.0f;
+        memset(jb_los_pair_cache, 0, sizeof(jb_los_pair_cache));
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, 320.0f, 0.0f, 24.0f);
+        e2    = setup_player(2, 2, false, CRASH_NORMAL, 380.0f, 40.0f, 24.0f);
+        jb_bots[0].enemy = e1; /* e1 = active enemy, e2 = non-active candidate */
+        g_test_glass_blocks = false;
+        g_test_glass_trace_calls = 0;
+        mock_trace_hook = trace_counting_world_glass;
+
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e2) == true);
+        c1 = g_test_glass_trace_calls;
+        assert(c1 > 0);
+        /* Next 40 Hz tick (0.025s < 0.075s) with stationary e2 -> cache hit, 0 extra traces! */
+        level.time += 0.025f;
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e2) == true);
+        c2 = g_test_glass_trace_calls;
+        assert(c2 == c1);
+        /* Move e2 > 16u -> invalidates cache immediately! */
+        level.time += 0.025f;
+        e2->s.origin[1] += 24.0f;
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e2) == true);
+        c3 = g_test_glass_trace_calls;
+        assert(c3 > c2);
+        /* Active enemy e1 bypasses pair cache EVERY 40 Hz tick! */
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
+        c4 = g_test_glass_trace_calls;
+        level.time += 0.025f;
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
+        assert(g_test_glass_trace_calls > c4);
+        mock_trace_hook = NULL;
+
+        /* 46B: JB_CrashNoteVipHurt requires forward FOV + LOS before recording attacker->s.origin! */
+        reset_world(VIP_MAP);
+        level.time = 530.0f;
+        vip_e = setup_player(0, 1, true,  CRASH_VIP,    100.0f, 0.0f, 24.0f);
+        att_e = setup_player(1, 2, false, CRASH_NORMAL, -260.0f, 0.0f, 24.0f); /* Behind VIP! */
+        jb_bots[0].cur_angles[YAW] = 0.0f; /* VIP facing +X East, attacker is -X West behind! */
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+        JB_CrashNoteVipHurt(vip_e, att_e);
+        assert(jb_cr_vip_attacker_seen == false);
+        assert(fabsf(jb_cr_vip_hurt_pos[0] - vip_e->s.origin[0]) < 1.0f); /* Stored VIP pos, NOT behind-back attacker GPS! */
+        /* Now turn VIP to face attacker (-X = yaw 180) -> attacker IS in FOV + LOS! */
+        jb_bots[0].cur_angles[YAW] = 180.0f;
+        JB_CrashNoteVipHurt(vip_e, att_e);
+        assert(jb_cr_vip_attacker_seen == true);
+        assert(fabsf(jb_cr_vip_hurt_pos[0] - att_e->s.origin[0]) < 1.0f);
+
+        /* 46C: Non-sniper persona MUST NOT abandon Dragunov/M4A1 for AWSM (stops 38% sniper cascade!) */
+        reset_world(BOMB_MAP);
+        level.time = 540.0f;
+        b_ent = setup_player(0, 2, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 1, false, CRASH_NORMAL, 620.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "awsm", "awsmAmmo", 5, 15);
+        equip_weapon(b_ent, "dragunov", "dragAmmo", 30, 60);
+        jb_bots[0].profile.cr_w[JB_CR_W_AWSM] = 0.03f;
+        jb_bots[0].profile.cr_w[JB_CR_W_DRAGUNOV] = 0.34f;
+        jb_bots[0].profile.cr_patience = 0.40f;
+        jb_bots[0].profile.cr_aggression = 0.65f;
+        jb_bots[0].enemy = e1;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].next_weap_switch = 0.0f;
+        b_ent->client->weaponstate = WEAPON_READY;
+        assert(JB_CrashSelectWeapon(b_ent, &jb_bots[0], 620.0f) == true);
+        assert(b_ent->client->pers.weapon == FindItem("dragunov"));
+
+        /* 46D: Crash combat jump suppression exempts mandatory VIP/plant portal vaults (<180u) & air_jumping! */
+        jb_bots[0].goal_type = JB_GOAL_CR_VIP_ESCAPE;
+        VectorSet(jb_bots[0].goal_pos, 110.0f, 0.0f, 64.0f);
+        jb_bots[0].enemy_lost_time = level.time - 0.30f;
+        jb_bots[0].cover_duck_until = 0.0f;
+        jb_bots[0].cr_cover_duck_hold_until = 0.0f;
+        memset(&ucmd46, 0, sizeof(ucmd46));
+        ucmd46.upmove = 280;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd46);
+        assert(ucmd46.upmove == 280); /* VIP helicopter vault preserved! */
+
+        /* 46E: 40 Hz combat aim flick onset produces crisp human angular accel (>= 2,200 deg/s^2) without snapping */
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].ideal_angles[YAW] = 45.0f;
+        jb_bots[0].yaw_vel = 0.0f;
+        jb_bots[0].ladder_time = 0.0f;
+        jb_bots[0].profile.flick_bias = 0.55f;
+        for (tick = 0; tick < 6; tick++)
+        {
+            float prev = jb_bots[0].cur_angles[YAW];
+            float rate, acc;
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_COMBAT, 380.0f);
+            rate = fabsf(JB_AngleDiff(jb_bots[0].cur_angles[YAW], prev)) / 0.025f;
+            acc = fabsf(rate - prev_rate) / 0.025f;
+            if (tick > 0 && acc > peak_40hz_accel) peak_40hz_accel = acc;
+            prev_rate = rate;
+        }
+        assert(peak_40hz_accel >= 2200.0f && peak_40hz_accel <= 14000.0f);
+
+        printf("  46 Phase 2E pair-LOS cache (c1=%d c2=%d c3=%d), VIP FOV guard, AWSM gate, portal vault & 40Hz accel (%.0f deg/s^2): OK!\n",
+               c1, c2, c3, peak_40hz_accel);
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 45 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 46 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

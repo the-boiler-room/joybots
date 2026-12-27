@@ -200,6 +200,12 @@ static gitem_t *jb_brain_find_item(const char *pickup_name)
         if (jb_brain_icache[i].key == pickup_name)
             return jb_brain_icache[i].item;
     }
+    /* Defensive cache-miss dedup: never waste a slot on distinct pointers with identical text */
+    for (i = 0; i < jb_brain_icache_count; i++)
+    {
+        if (jb_brain_icache[i].key && !Q_stricmp(jb_brain_icache[i].key, pickup_name))
+            return jb_brain_icache[i].item;
+    }
     {
         gitem_t *it = FindItem((char *)pickup_name);
         if (jb_brain_icache_count < JB_BRAIN_ICACHE_MAX)
@@ -1053,7 +1059,7 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
     qboolean special_safe = bagman ? jb_map_has_special_safe() : false;
     float dep_thr = (b->profile.bm_deposit_threshold > 0.0f) ? b->profile.bm_deposit_threshold : 40.0f;
     float dep_greedy = (b->profile.bm_deposit_greedy > 0.0f) ? b->profile.bm_deposit_greedy : 65.0f;
-    float bank_target = 100.0f + (1.0f - b->profile.bm_carrier_caution) * 55.0f + b->profile.bm_cash_drive * 15.0f;
+    float bank_target = 120.0f + (1.0f - b->profile.bm_carrier_caution) * 55.0f + b->profile.bm_cash_drive * 15.0f;
     float eff_cash = (float)cur_cash + (float)bag_cash * 1.45f;
     qboolean deposit_locked = (bagman && total_cash > 0 &&
                                b->goal_type == JB_GOAL_BM_DEPOSIT &&
@@ -1102,8 +1108,8 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
     if (dep_thr > 60.0f) dep_thr = 60.0f;
     if (dep_greedy < dep_thr + 20.0f) dep_greedy = dep_thr + 20.0f;
     if (dep_greedy > 105.0f) dep_greedy = 105.0f;
-    if (bank_target < 100.0f) bank_target = 100.0f;
-    if (bank_target > 170.0f) bank_target = 170.0f;
+    if (bank_target < 120.0f) bank_target = 120.0f;
+    if (bank_target > 190.0f) bank_target = 190.0f;
 
     VectorCopy(bot_ent->s.origin, best_pos);
 
@@ -1826,22 +1832,22 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 dep_sc *= 0.20f;
             }
 
-            /* Tell #9: Accumulate $100-$170 pocket cash before banking (mean bank $85-$115)
-             * unless passing right next to own safe (<350u with >=$50) or hurt (<35 HP with >=$60)! */
+            /* Tell #9: Accumulate $120-$190 pocket cash before banking (mean bank $85-$115)
+             * unless passing right next to own safe (<350u with >=$70) or hurt (<35 HP with >=$75)! */
             if (!winning_bank && !special_safe && !deposit_locked && bag_cash == 0)
             {
-                qboolean pass_by = (dist_home < 350.0f && cur_cash >= 50) ? true : false;
-                qboolean hurt_bank = (hp < 35 && cur_cash >= 60) ? true : false;
+                qboolean pass_by = (dist_home < 350.0f && cur_cash >= 70) ? true : false;
+                qboolean hurt_bank = (hp < 35 && cur_cash >= 75) ? true : false;
                 if ((float)cur_cash >= bank_target)
                 {
-                    dep_sc += 120.0f;
+                    dep_sc += 135.0f;
                 }
                 else if (!pass_by && !hurt_bank)
                 {
-                    if (cur_cash < 60)
-                        dep_sc *= 0.14f;
+                    if (cur_cash < 75)
+                        dep_sc *= 0.10f;
                     else
-                        dep_sc *= (0.18f + 0.30f * (((float)cur_cash - 60.0f) / (bank_target - 60.0f)));
+                        dep_sc *= (0.14f + 0.30f * (((float)cur_cash - 75.0f) / (bank_target - 75.0f)));
                 }
             }
 
@@ -1952,11 +1958,11 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
             }
         }
 
-        /* 3c. CONTINUOUS SAFE RAID (Strong opportunistic raid drive -> target 0.22-0.35 heist/deposit in BM & Xmas!) */
+        /* 3c. CONTINUOUS SAFE RAID (Strong opportunistic raid drive -> target 0.20-0.38 heist/deposit in BM & Xmas!) */
         if (jb_nav.has_safe[enemy_team] &&
             team_cash[enemy_team] >= 25 &&
             bag_cash < MAX_BAGCASH_PLAYER - 20 &&
-            hp >= (sitrep.desperate_raid_surge ? 30 : 50) &&
+            hp >= (sitrep.desperate_raid_surge ? 30 : 48) &&
             has_gun)
         {
             vec3_t raid_pos;
@@ -1965,15 +1971,15 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 !JB_NavIsGoalBlacklisted(b, -1, raid_ent, raid_pos))
             {
                 float d = VectorDistance(bot_ent->s.origin, raid_pos);
-                float team_need = 275.0f;
-                float aff_mult = 0.75f + 0.85f * b->profile.bm_raid_drive;
+                float team_need = 335.0f;
+                float aff_mult = 0.85f + 0.90f * b->profile.bm_raid_drive;
                 float deconf = 1.0f;
                 float raid_sc;
 
-                if (sitrep.mates_raiding == 0) team_need += 105.0f;
-                if (sitrep.team_size <= 3)     team_need += 45.0f;
-                if (team_cash[enemy_team] >= 80)  team_need += 60.0f;
-                if (team_cash[enemy_team] >= 180) team_need += 55.0f;
+                if (sitrep.mates_raiding == 0) team_need += 135.0f;
+                if (sitrep.team_size <= 3)     team_need += 50.0f;
+                if (team_cash[enemy_team] >= 60)  team_need += 75.0f;
+                if (team_cash[enemy_team] >= 140) team_need += 65.0f;
                 if (sitrep.score_diff < -100)
                 {
                     float def_boost = (float)(-sitrep.score_diff - 100) * 0.16f;
@@ -1984,41 +1990,41 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 if (!sitrep.desperate_raid_surge)
                 {
                     if (sitrep.mates_raiding == 1 && sitrep.team_size >= 4)
-                        deconf = (b->profile.bm_raid_drive >= 0.55f) ? 0.96f : 0.84f;
+                        deconf = (b->profile.bm_raid_drive >= 0.50f) ? 0.98f : 0.88f;
                     else if (sitrep.mates_raiding == 2)
-                        deconf = (b->profile.bm_raid_drive >= 0.60f) ? 0.82f : 0.65f;
+                        deconf = (b->profile.bm_raid_drive >= 0.55f) ? 0.86f : 0.70f;
                     else if (sitrep.mates_raiding >= 3)
-                        deconf = 0.48f;
+                        deconf = 0.54f;
                 }
 
-                raid_sc = (team_need * aff_mult * deconf) / (1.0f + d / 2400.0f);
-                if (has_hmg) raid_sc += 36.0f;
-                if (hp >= 55 && cur_cash < 100 && bag_cash == 0)
-                    raid_sc += 48.0f;
+                raid_sc = (team_need * aff_mult * deconf) / (1.0f + d / 3000.0f);
+                if (has_hmg) raid_sc += 42.0f;
+                if (hp >= 50 && cur_cash < 120 && bag_cash == 0)
+                    raid_sc += 72.0f;
 
                 /* Clutch trailing or enemy >= 72% cashlimit -> TEAM-WIDE DESPERATION RAID SURGE (all personalities!) */
                 if (sitrep.desperate_raid_surge)
                 {
-                    float surge = 350.0f / (1.0f + d / 2600.0f);
+                    float surge = 370.0f / (1.0f + d / 2800.0f);
                     if (raid_sc < surge) raid_sc = surge;
-                    raid_sc += 110.0f;
+                    raid_sc += 115.0f;
                 }
                 else if (sitrep.late_lead_protect)
                 {
                     /* Protecting a comfortable late lead -> dial down reckless deep raids */
-                    raid_sc *= 0.68f;
+                    raid_sc *= 0.72f;
                 }
 
                 if (bag_cash > 0 && !(b->goal_type == JB_GOAL_BM_RAID_SAFE && d < 160.0f))
                     raid_sc *= 0.15f;
                 else if ((float)cur_cash >= bank_target)
-                    raid_sc *= 0.25f;
+                    raid_sc *= 0.28f;
                 else if (cur_cash >= 100)
-                    raid_sc *= 0.65f;
+                    raid_sc *= 0.78f;
                 if (deposit_locked)
-                    raid_sc *= 0.45f;
+                    raid_sc *= 0.48f;
                 if (b->goal_type == JB_GOAL_BM_RAID_SAFE && level.time < b->goal_lock_until)
-                    raid_sc *= 1.48f;
+                    raid_sc *= 1.52f;
                 raid_sc *= jb_bot_goal_jitter(b, 303);
 
                 if (raid_sc > best_score)
@@ -3682,15 +3688,15 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 }
 
                 {
-                    float bank_wake = 100.0f + (1.0f - b->profile.bm_carrier_caution) * 55.0f + b->profile.bm_cash_drive * 15.0f;
+                    float bank_wake = 120.0f + (1.0f - b->profile.bm_carrier_caution) * 55.0f + b->profile.bm_cash_drive * 15.0f;
                     float pocket_wake;
-                    if (bank_wake < 100.0f) bank_wake = 100.0f;
-                    if (bank_wake > 170.0f) bank_wake = 170.0f;
+                    if (bank_wake < 120.0f) bank_wake = 120.0f;
+                    if (bank_wake > 190.0f) bank_wake = 190.0f;
                     pocket_wake = (c_bag == 0 && !sp_safe) ? bank_wake : grd;
                     if (sp_wake_ok ||
                         (c_bag > 0 && VectorDistance(bot_ent->s.origin, b->goal_pos) > 220.0f) ||
                         (eff >= pocket_wake && VectorDistance(bot_ent->s.origin, b->goal_pos) > 280.0f) ||
-                        (c_cur >= 60 && bot_ent->health < 35))
+                        (c_cur >= 75 && bot_ent->health < 35))
                     {
                         need_eval = true;
                     }
@@ -6593,15 +6599,46 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
     }
 
 #ifdef JB_MOD_CRASH
-    /* Final airtight Crash combat jump suppression (matches jb_nav.c cr_combat_no_jump 1:1 -> <= 2.2/min!) */
-    if (bot_ent->groundentity && ucmd->upmove > 0 && b->stuck_stage < 2 &&
-        bot_ent->waterlevel == 0 && (b->ladder_time <= 0.0f || (level.time - b->ladder_time) > 0.20f) &&
-        !b->air_jumping && b->trick_phase == JB_TPHASE_NONE &&
-        (b->enemy != NULL ||
-         (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 1.4f) ||
-         (b->last_hurt_time > 0.0f && (level.time - b->last_hurt_time) < 1.0f)))
+    /* Final Crash combat jump suppression (matches jb_nav.c cr_combat_no_jump 1:1):
+     * scope b->enemy to active/recent (<1.2s lost) and exempt JB_EDGE_JUMP/TRICK launches
+     * & mandatory objective portals (vip_no_mercy +41u heli jump & bom_550hope ledges)! */
     {
-        ucmd->upmove = 0;
+        qboolean cr_active_enemy = (b->enemy != NULL &&
+                                    (b->enemy_lost_time <= 0.0f || (level.time - b->enemy_lost_time) < 1.2f)) ? true : false;
+        qboolean cr_mandatory_portal = ((b->goal_type == JB_GOAL_CR_VIP_ESCAPE ||
+                                         b->goal_type == JB_GOAL_CR_PLANT ||
+                                         b->goal_type == JB_GOAL_CR_DEFUSE) &&
+                                        jb_dist2d_brain(bot_ent->s.origin, b->goal_pos) < 180.0f) ? true : false;
+        qboolean cr_jump_edge = (b->air_jumping || b->trick_phase != JB_TPHASE_NONE) ? true : false;
+        if (!cr_jump_edge && jb_nav.nodes &&
+            b->path_len > 0 && b->path_idx >= 0 && b->path_idx < b->path_len)
+        {
+            int to_n = b->path[b->path_idx];
+            int from_n = (b->path_idx > 0) ? b->path[b->path_idx - 1] : b->prev_node;
+            if (from_n >= 0 && from_n < jb_nav.num_nodes && to_n >= 0 && to_n < jb_nav.num_nodes)
+            {
+                const jb_node_t *fn = &jb_nav.nodes[from_n];
+                int ei;
+                for (ei = 0; ei < fn->num_edges; ei++)
+                {
+                    if (fn->edges[ei].to == to_n &&
+                        (fn->edges[ei].move_type == JB_EDGE_JUMP || fn->edges[ei].move_type == JB_EDGE_TRICK))
+                    {
+                        cr_jump_edge = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (bot_ent->groundentity && ucmd->upmove > 0 && b->stuck_stage < 2 &&
+            bot_ent->waterlevel == 0 && (b->ladder_time <= 0.0f || (level.time - b->ladder_time) > 0.20f) &&
+            !cr_jump_edge && !cr_mandatory_portal &&
+            (cr_active_enemy ||
+             (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 1.4f) ||
+             (b->last_hurt_time > 0.0f && (level.time - b->last_hurt_time) < 1.0f)))
+        {
+            ucmd->upmove = 0;
+        }
     }
 #endif
 

@@ -2418,6 +2418,170 @@ void G_SetStats (edict_t *ent)
 		return;
 	}
 
+	/* JoyBots fast-path: keep core gameplay & EYECAM chase stats updated in O(1) while skipping
+	 * 19 per-tick FindItem() string scans (11.7% CPU on 40Hz Xmas/BM) and crosshair player PVS loops! */
+	if (JB_IsBot(ent))
+	{
+		static const char *s_hud_fp = NULL;
+		static int s_c1 = 0, s_c2 = 0, s_c3 = 0;
+		static int s_a1 = 0, s_a2 = 0, s_a3 = 0, s_ah1 = 0, s_ah2 = 0, s_ah3 = 0;
+
+		if (s_hud_fp != itemlist[1].pickup_name)
+		{
+			gitem_t *it;
+			s_c1 = s_c2 = s_c3 = s_a1 = s_a2 = s_a3 = s_ah1 = s_ah2 = s_ah3 = 0;
+			if ((it = FindItem("Cash")) != NULL)               s_c1 = ITEM_INDEX(it);
+			if ((it = FindItem("Large Cash Bag")) != NULL)     s_c2 = ITEM_INDEX(it);
+			if ((it = FindItem("Small Cash Bag")) != NULL)     s_c3 = ITEM_INDEX(it);
+			if ((it = FindItem("Helmet Armor")) != NULL)       s_a1 = ITEM_INDEX(it);
+			if ((it = FindItem("Jacket Armor")) != NULL)       s_a2 = ITEM_INDEX(it);
+			if ((it = FindItem("Legs Armor")) != NULL)         s_a3 = ITEM_INDEX(it);
+			if ((it = FindItem("Helmet Armor Heavy")) != NULL) s_ah1 = ITEM_INDEX(it);
+			if ((it = FindItem("Jacket Armor heavy")) != NULL) s_ah2 = ITEM_INDEX(it);
+			if ((it = FindItem("Legs Armor Heavy")) != NULL)   s_ah3 = ITEM_INDEX(it);
+			s_hud_fp = itemlist[1].pickup_name;
+		}
+
+		if (!((ent->client->ps.stats[STAT_PICKUP_STRING] == KPX_CS_ITEMS() + s_c1) ||
+			  (ent->client->ps.stats[STAT_PICKUP_STRING] == KPX_CS_ITEMS() + s_c2) ||
+			  (ent->client->ps.stats[STAT_PICKUP_STRING] == KPX_CS_ITEMS() + s_c3)))
+			ent->client->ps.stats[STAT_CASH_PICKUP] = 0;
+
+		if (ent->client->invincible_framenum > level.framenum && ent->client->pers.spectator != SPECTATING)
+		{
+			ent->client->ps.stats[STAT_ARMOR1] = 2023;
+			ent->client->ps.stats[STAT_ARMOR2] = 2023;
+			ent->client->ps.stats[STAT_ARMOR3] = 2023;
+		}
+		else
+		{
+			ent->client->ps.stats[STAT_ARMOR1] = (s_ah1 && ent->client->pers.inventory[s_ah1])
+				? (ent->client->pers.inventory[s_ah1] + 1024) : (s_a1 ? ent->client->pers.inventory[s_a1] : 0);
+			ent->client->ps.stats[STAT_ARMOR2] = (s_ah2 && ent->client->pers.inventory[s_ah2])
+				? (ent->client->pers.inventory[s_ah2] + 1024) : (s_a2 ? ent->client->pers.inventory[s_a2] : 0);
+			ent->client->ps.stats[STAT_ARMOR3] = (s_ah3 && ent->client->pers.inventory[s_ah3])
+				? (ent->client->pers.inventory[s_ah3] + 1024) : (s_a3 ? ent->client->pers.inventory[s_a3] : 0);
+		}
+
+		ent->client->ps.stats[STAT_HEALTH] = ent->health;
+
+		if (!ent->client->ammo_index || dm_realmode->value == 3)
+		{
+			ent->client->ps.stats[STAT_AMMO_ICON] = 0;
+			ent->client->ps.stats[STAT_AMMO] = 0;
+		}
+		else
+		{
+			item = &itemlist[ent->client->ammo_index];
+			ent->client->ps.stats[STAT_AMMO_ICON] = gi.imageindex(item->icon);
+			ent->client->ps.stats[STAT_AMMO] = ent->client->pers.inventory[ent->client->ammo_index];
+		}
+
+		item = ent->client->ammo_index ? &itemlist[ent->client->ammo_index] : NULL;
+		if (item && item->pickup_name && (!strcmp(item->pickup_name, "Gas") || !strcmp(item->pickup_name, "Nitrous")))
+			ent->client->ps.stats[STAT_CLIP] = -1;
+		else
+			ent->client->ps.stats[STAT_CLIP] = ent->client->pers.weapon_clip[ent->client->clip_index];
+
+		if ((int)teamplay->value != 1)
+			ent->client->ps.stats[STAT_CASH] = ent->client->resp.score;
+		else
+			ent->client->ps.stats[STAT_CASH] = ent->client->pers.currentcash;
+
+		ent->client->ps.stats[STAT_FORCE_HUD] = 0;
+		ent->client->ps.stats[STAT_HIDE_HUD] = 0;
+		ent->client->ps.stats[STAT_HUD_ENEMY_TALK] = 0;
+		ent->client->ps.stats[STAT_HUD_SELF_TALK] = 0;
+		ent->client->ps.stats[STAT_HUD_INV] = 0;
+
+		if (level.time > ent->client->pickup_msg_time)
+		{
+			ent->client->ps.stats[STAT_PICKUP_ICON] = 0;
+			ent->client->ps.stats[STAT_PICKUP_STRING] = 0;
+			ent->client->ps.stats[STAT_PICKUP_COUNT] = 0;
+		}
+		else if ((ent->client->pickup_msg_time - level.time) > 1.5)
+		{
+			ent->client->ps.stats[STAT_PICKUP_COUNT] = 255;
+		}
+		else
+		{
+			ent->client->ps.stats[STAT_PICKUP_COUNT] =
+				(short)((255.0 / 1.5) * (ent->client->pickup_msg_time - level.time));
+			if (ent->client->ps.stats[STAT_PICKUP_COUNT] < 0)
+				ent->client->ps.stats[STAT_PICKUP_COUNT] = 0;
+		}
+
+		{
+			float time = level.modeframe * FRAMETIME;
+			int stat = 0;
+			switch (level.modeset)
+			{
+				case PREGAME:
+					stat = ceil(level.pregameframes * FRAMETIME);
+					break;
+				case MATCHCOUNT:
+					stat = 15 - (int)time;
+					break;
+				case ENDGAME:
+					stat = 20 - (int)time;
+					break;
+				case ENDGAMEVOTE:
+					stat = 30 - (int)time;
+					break;
+				case MATCH:
+				case PUBLIC:
+					if ((int)timelimit->value)
+					{
+						if (time > (int)timelimit->value * 60 - 60)
+							stat = (int)timelimit->value * 60 - (int)time;
+						else
+							stat = (int)timelimit->value - time / 60;
+					}
+					break;
+			}
+			ent->client->ps.stats[STAT_TIMER] = (stat > 0 ? stat : 0);
+		}
+
+		ent->client->ps.stats[STAT_SELECTED_ITEM] = ent->client->pers.selected_item;
+		ent->client->ps.stats[STAT_LAYOUTS] = (ent->client->pers.spectator == SPECTATING || ent->client->showscores || ent->deadflag) ? 1 : 0;
+		ent->client->ps.stats[STAT_FRAGS] = ent->client->resp.score;
+		ent->client->ps.stats[STAT_DEPOSITED] = ent->client->resp.deposited;
+
+		if (teamplay->value)
+		{
+			int i;
+			for (i = 0; i < 2; i++)
+			{
+				ent->client->ps.stats[STAT_TEAM1_SCORE + i] = team_cash[1 + i];
+				ent->client->ps.stats[STAT_TEAM1_FLASH + i] = 0;
+				if (last_safe_withdrawal[i + 1] > last_safe_deposit[i + 1])
+				{
+					if (last_safe_withdrawal[i + 1] > (level.time - 3.0))
+						ent->client->ps.stats[STAT_TEAM1_FLASH + i] = 2;
+				}
+				else if (last_safe_deposit[i + 1] > (level.time - 3.0))
+				{
+					ent->client->ps.stats[STAT_TEAM1_FLASH + i] = 1;
+				}
+			}
+			if ((int)teamplay->value == 1)
+			{
+				ent->client->ps.stats[STAT_BAGCASH] = ent->client->pers.bagcash;
+				ent->client->ps.stats[23] = 0;
+			}
+			ent->client->ps.stats[24] = (ent->client->pers.team == 1);
+			ent->client->ps.stats[25] = (ent->client->pers.team == 2);
+		}
+		else
+		{
+			ent->client->ps.stats[24] = (ent->client->pers.spectator != SPECTATING);
+			if (dm_realmode->value == 3)
+				ent->client->ps.stats[25] = ent->client->resp.accshot ? ent->client->resp.acchit * 1000 / ent->client->resp.accshot : 0;
+		}
+		return;
+	}
+
 	//
 	// health
 	//

@@ -1594,14 +1594,14 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
 
     if (!attacker_visible && (attacker != b->last_attacker || (level.time - b->last_hurt_time) > 0.85f))
     {
-        /* Human hurt-reaction delay (210..380 ms before turning/firing) -> DM hurt->turn p50 250-330 ms, 0 <125 ms snaps! */
+        /* Human hurt-reaction delay (200..340 ms before turning/firing) -> DM hurt->turn p50 250-320 ms, 0 <125 ms snaps! */
         qboolean is_bm = (teamplay && teamplay->value == 1 && !JB_MOD_IS_CRASH()) ? true : false;
         float eff_sk = JB_GetPersonaModeSkill(&b->profile, is_bm) * b->skill_mult * (jb_skill ? jb_skill->value : 1.0f);
         float hdelay;
         if (eff_sk < 0.35f) eff_sk = 0.35f;
-        hdelay = (0.24f + random() * 0.14f) / (0.72f + eff_sk * 0.30f);
-        if (hdelay < 0.21f) hdelay = 0.21f;
-        if (hdelay > 0.38f) hdelay = 0.38f;
+        hdelay = (0.22f + random() * 0.12f) / (0.74f + eff_sk * 0.30f);
+        if (hdelay < 0.20f) hdelay = 0.20f;
+        if (hdelay > 0.34f) hdelay = 0.34f;
         b->hurt_react_until = level.time + hdelay;
     }
 

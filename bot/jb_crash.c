@@ -156,6 +156,12 @@ static gitem_t *jb_cr_find_item(const char *name)
         if (keys[i] == name)
             return vals[i];
     }
+    /* Defensive cache-miss dedup: never waste a slot on distinct pointers with identical text */
+    for (i = 0; i < count; i++)
+    {
+        if (keys[i] && !Q_stricmp(keys[i], name))
+            return vals[i];
+    }
     res = FindItem((char *)name);
     if (count < 32)
     {
@@ -3513,14 +3519,21 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
                 else rmult = 1.22f - ((enemy_dist - 380.0f) / 340.0f) * 0.54f;
                 break;
             case JB_CR_W_MSG90:
-                if (enemy_dist >= 480.0f) rmult = 2.15f;
-                else if (enemy_dist <= 220.0f) rmult = 0.32f;
-                else rmult = 0.32f + ((enemy_dist - 220.0f) / 260.0f) * 1.83f;
+                if (enemy_dist >= 580.0f) rmult = 1.45f;
+                else if (enemy_dist <= 260.0f) rmult = 0.22f;
+                else rmult = 0.22f + ((enemy_dist - 260.0f) / 320.0f) * 1.23f;
                 break;
             case JB_CR_W_AWSM:
-                if (enemy_dist >= 460.0f) rmult = 2.65f;
-                else if (enemy_dist <= 220.0f) rmult = 0.36f;
-                else rmult = 0.36f + ((enemy_dist - 220.0f) / 240.0f) * 2.29f;
+                {
+                    qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
+                                               (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
+                                                p->cr_patience >= 0.52f &&
+                                                p->cr_aggression <= 0.56f)) ? true : false;
+                    float hi_r = sniper_persona ? 2.15f : 1.45f;
+                    if (enemy_dist >= 520.0f) rmult = hi_r;
+                    else if (enemy_dist <= 280.0f) rmult = 0.24f;
+                    else rmult = 0.24f + ((enemy_dist - 280.0f) / 240.0f) * (hi_r - 0.24f);
+                }
                 break;
             case JB_CR_W_SHOTGUN:
                 if (enemy_dist <= 220.0f) rmult = 1.52f;
@@ -3535,11 +3548,20 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             }
 
             wpref = p->cr_w[cands[k].slot];
-            if (cands[k].slot == JB_CR_W_AWSM || cands[k].slot == JB_CR_W_MSG90)
+            if (cands[k].slot == JB_CR_W_AWSM)
             {
-                float sfloor = (!in_combat || enemy_dist >= 340.0f) ? 0.36f : 0.18f;
-                if (wpref < sfloor)
-                    wpref = sfloor;
+                /* ONLY true sniper-affinity personas (~10-14% of roster) prioritize AWSM on long sightlines
+                 * -> targets 4-10% AWSM kills without starving M4A1/Dragunov/MP5 bursts or inflating crouch taps! */
+                qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
+                                           (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
+                                            p->cr_patience >= 0.52f &&
+                                            p->cr_aggression <= 0.56f)) ? true : false;
+                if (sniper_persona && (!in_combat || enemy_dist >= 460.0f))
+                {
+                    float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.32f;
+                    if (wpref < sfloor)
+                        wpref = sfloor;
+                }
             }
             if (wpref < 0.04f) wpref = 0.04f;
             sc = (0.35f + wpref * 1.90f) * rmult;
@@ -3847,10 +3869,40 @@ qboolean JB_CrashGetVipIntel(vec3_t out_pos, float *age_out)
     return true;
 }
 
+static qboolean jb_cr_ent_sees_pos_in_fov(const edict_t *obs, const vec3_t targ_pos)
+{
+    vec3_t obs_eye, to_t, fwd;
+    float dist, horiz;
+    if (!obs || !obs->client)
+        return false;
+    VectorCopy(obs->s.origin, obs_eye);
+    obs_eye[2] += (obs->viewheight > 4) ? (float)obs->viewheight : 18.0f;
+    VectorSubtract(targ_pos, obs_eye, to_t);
+    dist = VectorLength(to_t);
+    if (dist < 1.0f)
+        return true;
+    horiz = sqrtf(to_t[0] * to_t[0] + to_t[1] * to_t[1]);
+    if (horiz > 1.0f && fabsf(to_t[2]) > horiz * 0.85f)
+        return false;
+    VectorScale(to_t, 1.0f / dist, to_t);
+    if (JB_IsBot(obs))
+    {
+        jb_bot_t *ob = JB_GetBot(obs);
+        AngleVectors(ob ? ob->cur_angles : obs->client->v_angle, fwd, NULL, NULL);
+    }
+    else
+    {
+        AngleVectors(obs->client->v_angle, fwd, NULL, NULL);
+    }
+    if (DotProduct(fwd, to_t) < 0.25f) /* Outside +/-75 deg forward FOV cone */
+        return false;
+    return jb_cr_point_los(obs_eye, targ_pos, (edict_t *)obs);
+}
+
 void JB_CrashNoteVipHurt(edict_t *vip, edict_t *attacker)
 {
     vec3_t vip_eye, att_eye;
-    qboolean has_los;
+    qboolean has_los, vip_or_escort_saw = false;
 
     if (!vip || vip->crashType != CRASH_VIP || !attacker || !attacker->client)
         return;
@@ -3863,11 +3915,34 @@ void JB_CrashNoteVipHurt(edict_t *vip, edict_t *attacker)
     att_eye[2] += (attacker->viewheight > 4) ? (float)attacker->viewheight : 18.0f;
     has_los = jb_cr_point_los(vip_eye, att_eye, vip);
 
+    /* Require true LOS + forward FOV from either the VIP or a nearby alive escort before recording attacker origin! */
+    if (has_los && jb_cr_ent_sees_pos_in_fov(vip, att_eye))
+    {
+        vip_or_escort_saw = true;
+    }
+    else if (g_edicts)
+    {
+        int i, mc = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+        if (mc > MAX_CLIENTS) mc = MAX_CLIENTS;
+        for (i = 0; i < mc; i++)
+        {
+            edict_t *esc = g_edicts + 1 + i;
+            if (esc == vip || !JB_ModIsPlayerAlive(esc) || esc->client->pers.team != vip->client->pers.team)
+                continue;
+            if (jb_cr_dist3d(esc->s.origin, vip->s.origin) <= 1200.0f &&
+                jb_cr_ent_sees_pos_in_fov(esc, att_eye))
+            {
+                vip_or_escort_saw = true;
+                break;
+            }
+        }
+    }
+
     jb_cr_vip_hurt_time = level.time;
     jb_cr_vip_attacker = attacker;
-    jb_cr_vip_attacker_seen = has_los;
-    /* Store FROZEN position: attacker origin ONLY when visible to VIP, else VIP's own position! */
-    if (has_los)
+    jb_cr_vip_attacker_seen = vip_or_escort_saw;
+    /* Store FROZEN position: attacker origin ONLY when VIP or escort actually saw attacker in FOV+LOS, else VIP pos! */
+    if (vip_or_escort_saw)
         VectorCopy(attacker->s.origin, jb_cr_vip_hurt_pos);
     else
         VectorCopy(vip->s.origin, jb_cr_vip_hurt_pos);
