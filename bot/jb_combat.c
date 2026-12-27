@@ -114,7 +114,12 @@ qboolean JB_CombatRecordAcousticCue(edict_t *bot_ent, jb_bot_t *b, const vec3_t 
     ac = &jb_acoustic_cues[slot];
     if (ac->last_portal_trace_time > now)
         ac->last_portal_trace_time = 0.0f;
-    /* Throttle portal trace lookups per bot (>= 0.45s) to stay strictly under trace/CPU budget */
+    /* Phase 4B: Unconditional negative-cache throttle (>= 0.45s) on failed behind-wall portal lookups
+     * so repeated gunfire/footstep events never re-trace JB_NavFindApproachPortal every tick! */
+    if (!ac->portal_valid && ac->last_portal_trace_time > 0.0f &&
+        (now - ac->last_portal_trace_time) < 0.45f)
+        return false;
+    /* Positive-cache throttle (>= 0.45s) to stay strictly under trace/CPU budget */
     if (ac->portal_valid && (now - ac->last_portal_trace_time) < 0.45f &&
         VectorDistance(ac->heard_pos, (vec_t *)sound_pos) < 112.0f)
     {

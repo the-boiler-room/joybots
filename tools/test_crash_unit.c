@@ -6970,6 +6970,13 @@ int main(void)
         VectorClear(jb_bots[0].threat_pos);
         mock_trace_hook = trace_wall_blocks_los;
         assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], e1->s.origin, 0.85f, level.time) == false);
+        assert(fabsf(jb_acoustic_cues[0].last_portal_trace_time - 820.0f) < 0.001f);
+        /* Phase 4B: Unconditional 0.45s negative-cache skips re-tracing at +0.10s and refreshes at +0.50s! */
+        assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], e1->s.origin, 0.85f, level.time + 0.10f) == false);
+        assert(fabsf(jb_acoustic_cues[0].last_portal_trace_time - 820.0f) < 0.001f);
+        assert(JB_CombatRecordAcousticCue(b_ent, &jb_bots[0], e1->s.origin, 0.85f, level.time + 0.50f) == false);
+        assert(fabsf(jb_acoustic_cues[0].last_portal_trace_time - 820.50f) < 0.001f);
+        level.time = 820.55f;
         JB_CombatUpdateTarget(b_ent, &jb_bots[0], 0.025f);
         assert(jb_bots[0].threat_time == 0.0f); /* ZERO raw through-wall sound_pos leak! */
         mock_trace_hook = NULL;
