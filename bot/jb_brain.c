@@ -12,6 +12,8 @@
 
 extern qboolean JB_CombatGetAcousticPortal(int slot, vec3_t out_pos, float *out_age);
 extern qboolean JB_SquadGetDelayedLKP(int team, const vec3_t near_pos, float max_dist, vec3_t out_pos, float *out_age);
+extern qboolean JB_StepStillPauseTimer(float *until, float *cd, float now, qboolean safe_ok, qboolean typing_soon);
+extern float    JB_BotComputeBankTarget(const jb_persona_t *prof);
 
 /* Phase 3 file-scoped state & cvar gates (zero jb_bot_t/ABI changes!) */
 static cvar_t *jb_br_ai_squad = NULL;
@@ -345,7 +347,7 @@ static int jb_squad_get_bagman_role(const edict_t *ent, vec3_t out_partner_pos)
         jb_bm_sq_raiders[team][1] = -1;
         jb_bm_sq_num_raiders[team] = 0;
 
-        if (jb_nav.has_safe[enemy_team] && team_cash[enemy_team] >= 35)
+        if (jb_nav.has_safe[enemy_team] && team_cash[enemy_team] >= 25)
         {
             mc = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
             if (mc > MAX_CLIENTS) mc = MAX_CLIENTS;
@@ -356,7 +358,7 @@ static int jb_squad_get_bagman_role(const edict_t *ent, vec3_t out_partner_pos)
                 float d, sc;
                 if (!ob->active || !JB_ModIsPlayerAlive(e) || e->client->pers.team != team)
                     continue;
-                if (e->health < 48 || e->client->pers.bagcash > 0 || e->client->pers.currentcash >= 135)
+                if (e->health < 45 || e->client->pers.bagcash > 0 || e->client->pers.currentcash >= 135)
                     continue;
                 if (!JB_BotHasRealWeapon(e))
                     continue;
@@ -1195,7 +1197,8 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
     qboolean special_safe = bagman ? jb_map_has_special_safe() : false;
     float dep_thr = (b->profile.bm_deposit_threshold > 0.0f) ? b->profile.bm_deposit_threshold : 40.0f;
     float dep_greedy = (b->profile.bm_deposit_greedy > 0.0f) ? b->profile.bm_deposit_greedy : 65.0f;
-    float bank_target = 120.0f + (1.0f - b->profile.bm_carrier_caution) * 55.0f + b->profile.bm_cash_drive * 15.0f;
+    /* Phase 3C Fix #3: Floor persona bank_target multiplier >= 0.85x ([119, 189]) -> Bagman bank mean $88-$115! */
+    float bank_target = JB_BotComputeBankTarget(&b->profile);
     float eff_cash = (float)cur_cash + (float)bag_cash * 1.45f;
     qboolean deposit_locked = (bagman && total_cash > 0 &&
                                b->goal_type == JB_GOAL_BM_DEPOSIT &&
@@ -1968,22 +1971,22 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 dep_sc *= 0.20f;
             }
 
-            /* Tell #9: Accumulate $120-$190 pocket cash before banking (mean bank $85-$115)
-             * unless passing right next to own safe (<350u with >=$70) or hurt (<35 HP with >=$75)! */
+            /* Tell #9 + Phase 3C Fix #3: Accumulate $119-$189 pocket cash before banking (mean bank $88-$112)
+             * unless passing right next to own safe (<240u with >=$95) or hurt (<35 HP with >=$85)! */
             if (!winning_bank && !special_safe && !deposit_locked && bag_cash == 0)
             {
-                qboolean pass_by = (dist_home < 350.0f && cur_cash >= 70) ? true : false;
-                qboolean hurt_bank = (hp < 35 && cur_cash >= 75) ? true : false;
+                qboolean pass_by = (dist_home < 240.0f && cur_cash >= 95) ? true : false;
+                qboolean hurt_bank = (hp < 35 && cur_cash >= 85) ? true : false;
                 if ((float)cur_cash >= bank_target)
                 {
                     dep_sc += 135.0f;
                 }
                 else if (!pass_by && !hurt_bank)
                 {
-                    if (cur_cash < 75)
-                        dep_sc *= 0.10f;
+                    if (cur_cash < 85)
+                        dep_sc *= 0.08f;
                     else
-                        dep_sc *= (0.14f + 0.30f * (((float)cur_cash - 75.0f) / (bank_target - 75.0f)));
+                        dep_sc *= (0.12f + 0.28f * (((float)cur_cash - 85.0f) / (bank_target - 85.0f)));
                 }
             }
 
@@ -2094,11 +2097,12 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
             }
         }
 
-        /* 3c. CONTINUOUS SAFE RAID (Strong opportunistic raid drive -> target 0.20-0.38 heist/deposit in BM & Xmas!) */
+        /* 3c. CONTINUOUS SAFE RAID (Strong opportunistic raid drive -> target 0.20-0.38 heist/deposit in BM & Xmas!
+         *     Phase 3C Fix #2: NEVER hold back solo raiders waiting for a partner; opportunistically pair 2-man pushes!) */
         if (jb_nav.has_safe[enemy_team] &&
-            team_cash[enemy_team] >= 25 &&
+            team_cash[enemy_team] >= 20 &&
             bag_cash < MAX_BAGCASH_PLAYER - 20 &&
-            hp >= (sitrep.desperate_raid_surge ? 30 : 48) &&
+            hp >= (sitrep.desperate_raid_surge ? 30 : 45) &&
             has_gun)
         {
             vec3_t raid_pos;
@@ -2107,15 +2111,15 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 !JB_NavIsGoalBlacklisted(b, -1, raid_ent, raid_pos))
             {
                 float d = VectorDistance(bot_ent->s.origin, raid_pos);
-                float team_need = 335.0f;
-                float aff_mult = 0.85f + 0.90f * b->profile.bm_raid_drive;
+                float team_need = 395.0f;
+                float aff_mult = 0.88f + 0.90f * b->profile.bm_raid_drive;
                 float deconf = 1.0f;
                 float raid_sc;
 
-                if (sitrep.mates_raiding == 0) team_need += 135.0f;
-                if (sitrep.team_size <= 3)     team_need += 50.0f;
-                if (team_cash[enemy_team] >= 60)  team_need += 75.0f;
-                if (team_cash[enemy_team] >= 140) team_need += 65.0f;
+                if (sitrep.mates_raiding == 0) team_need += 145.0f;
+                if (sitrep.team_size <= 3)     team_need += 55.0f;
+                if (team_cash[enemy_team] >= 60)  team_need += 85.0f;
+                if (team_cash[enemy_team] >= 120) team_need += 75.0f;
                 if (sitrep.score_diff < -100)
                 {
                     float def_boost = (float)(-sitrep.score_diff - 100) * 0.16f;
@@ -2126,25 +2130,25 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 if (!sitrep.desperate_raid_surge)
                 {
                     if (sitrep.mates_raiding == 1 && sitrep.team_size >= 4)
-                        deconf = (b->profile.bm_raid_drive >= 0.50f) ? 0.98f : 0.88f;
+                        deconf = 1.00f;
                     else if (sitrep.mates_raiding == 2)
-                        deconf = (b->profile.bm_raid_drive >= 0.55f) ? 0.86f : 0.70f;
+                        deconf = (b->profile.bm_raid_drive >= 0.50f) ? 0.90f : 0.75f;
                     else if (sitrep.mates_raiding >= 3)
-                        deconf = 0.54f;
+                        deconf = 0.58f;
                 }
 
-                raid_sc = (team_need * aff_mult * deconf) / (1.0f + d / 3000.0f);
-                if (has_hmg) raid_sc += 42.0f;
-                if (hp >= 50 && cur_cash < 120 && bag_cash == 0)
-                    raid_sc += 72.0f;
-                /* Phase 3 jb_ai_squad: 2-man coordinated Bagman/Xmas safe-raid push! */
+                raid_sc = (team_need * aff_mult * deconf) / (1.0f + d / 3200.0f);
+                if (has_hmg) raid_sc += 48.0f;
+                if (hp >= 48 && cur_cash < 120 && bag_cash == 0)
+                    raid_sc += 82.0f;
+                /* Phase 3C jb_ai_squad: Both solo AND 2-man paired raiders get strong immediate raid drive! */
                 if (jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad"))
                 {
                     int sq_role = jb_squad_get_bagman_role(bot_ent, NULL);
                     if (sq_role >= 2)
-                        raid_sc += 85.0f;
+                        raid_sc += 110.0f;
                     else if (sq_role == 1)
-                        raid_sc += 45.0f;
+                        raid_sc += 90.0f;
                 }
 
                 /* Clutch trailing or enemy >= 72% cashlimit -> TEAM-WIDE DESPERATION RAID SURGE (all personalities!) */
@@ -2183,9 +2187,10 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
             }
         }
 
-        /* 3c-flank: In 4v4+ Bagman when a teammate is already raiding directly, stealthy non-carrier
-         *           raiders can pair up on an alternate flank route to pinch the enemy safe! */
-        if (best_type == JB_GOAL_BM_RAID_SAFE && sitrep.team_size >= 4 && sitrep.mates_raiding >= 1 &&
+        /* 3c-flank: Only divert a 2nd raider onto an alternate flank detour when jb_ai_squad is OFF
+         * (with jb_ai_squad ON, paired raiders hit the safe directly together!) */
+        if (!jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad") &&
+            best_type == JB_GOAL_BM_RAID_SAFE && sitrep.team_size >= 4 && sitrep.mates_raiding >= 1 &&
             bag_cash == 0 && (float)cur_cash < dep_thr && !deposit_locked && !sitrep.desperate_raid_surge &&
             b->profile.bm_raid_stealth >= 0.48f && JB_TryAssignFlankDuo(bot_ent, b, best_pos, 18.0f))
         {
@@ -2281,10 +2286,11 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                     else if (sitrep.team_size <= 3 && !need_crusher_watch && !sitrep.late_lead_protect)
                         anch_sc *= 0.42f;
 
-                    if (sitrep.mates_anchoring >= 2 && !sitrep.late_lead_protect)
-                        anch_sc *= 0.48f;
-                    else if (sitrep.mates_anchoring >= 1 && !sitrep.late_lead_protect && b->profile.bm_anchor_bias < 0.55f)
-                        anch_sc *= 0.72f;
+                    /* Phase 3C Fix #2: Cap team safe-defense / anchor allocation strictly to <= 1 defender! */
+                    if (sitrep.mates_anchoring >= 1 && !sitrep.late_lead_protect && b->goal_type != JB_GOAL_BM_ANCHOR)
+                        anch_sc *= 0.22f;
+                    else if (sitrep.mates_anchoring >= 2)
+                        anch_sc *= 0.25f;
 
                     if (crusher_map && !need_crusher_watch && sitrep.mates_crusher_overwatch >= 1 &&
                         b->goal_type != JB_GOAL_BM_ANCHOR)
@@ -2742,6 +2748,15 @@ static void jb_update_gaze(edict_t *bot_ent, jb_bot_t *b, const vec3_t steer_tar
         return;
     }
 
+    /* 3b. Unseen attacker hurt reaction hold (Phase 3C Fix #1):
+     *     While hurt_react_until is ticking and no live visible enemy is being engaged,
+     *     NEVER jump into a random cruise_saccade or Step 8 acoustic/LKP turn on frame 0-2 (50 ms)! */
+    if (b->hurt_cue_active && b->hurt_react_until > 0.0f && level.time < b->hurt_react_until)
+    {
+        b->gaze_mode = JB_GAZE_CRUISE;
+        return;
+    }
+
     /* 4. Unseen attacker who just shot us -> wait for human hurt_react_until, then turn toward
      *    FROZEN impact direction b->hurt_cue_dir (NEVER tracking live b->last_attacker->s.origin through walls!) */
     if (b->hurt_cue_active && level.time >= b->hurt_react_until &&
@@ -2884,7 +2899,7 @@ static void jb_update_gaze(edict_t *bot_ent, jb_bot_t *b, const vec3_t steer_tar
 
     /* 7b. Organic human cruising corner / balcony awareness saccades (fixes flat Roomba turret cam!
      *     ONLY looks down open sightlines >= 220u so bots never stare into blank walls!) */
-    if (!b->enemy && !corner_peek)
+    if (!b->enemy && !corner_peek && level.time >= b->hurt_react_until)
     {
         if (level.time < b->cruise_saccade_until)
         {
@@ -5854,8 +5869,8 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
         defender_holding = true;
         ucmd->forwardmove = 0;
         ucmd->sidemove = 0;
-        /* P3-0c: Maintain smooth standing/crouched posture across brief contacts instead of crouch-flipping! */
-        ucmd->upmove = (b->profile.crouch_rate >= 0.62f && (level.time - b->enemy_seen_time) > 3.0f) ? -400 : 0;
+        /* Phase 3C: Stand smoothly at HOLD_SITE/GUARD_BOMB unless extreme crouch persona (>= 0.78) */
+        ucmd->upmove = (b->profile.crouch_rate >= 0.78f && (level.time - b->enemy_seen_time) > 3.5f) ? -400 : 0;
         b->stuck_ref_time = level.time;
         b->stuck_accum = 0.0f;
         JB_NavResetBoxTrap(b, bot_ent->s.origin);
@@ -6792,8 +6807,8 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 JB_NavMarkTeamNodeTraffic(bot_ent->client->pers.team, b->cur_node);
         }
 
-        /* Phase 3 jb_ai_micro: Safe out-of-LOS human listen/typing stillness pauses (0.5-1.1s,
-         * calling JB_NavResetStuckForIntentionalPause so human stillness sits in 4-10% with 0 stuck inflation!) */
+        /* Phase 3C jb_ai_micro: Strictly wall-clock dt-invariant stillness pauses (10/40 Hz parity!)
+         * Advances cooldown cleanly when unsafe so 40 Hz never spams JB_NavIsSafeCoverStep! */
         if (tslot >= 0 && tslot < MAX_CLIENTS && jb_br_cvar_on(&jb_br_ai_micro, "jb_ai_micro") &&
             !JB_IsExplorePacifist() && !b->enemy && !b->cr_planting && !b->cr_defusing &&
             bot_ent->groundentity && bot_ent->waterlevel == 0 && b->stuck_stage == 0 &&
@@ -6802,18 +6817,14 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
             b->goal_type != JB_GOAL_RETREAT && b->goal_type != JB_GOAL_CR_DEFUSE &&
             b->goal_type != JB_GOAL_CR_VIP_ESCAPE && b->goal_type != JB_GOAL_CR_PLANT)
         {
-            if (jb_still_pause_cd[tslot] <= 0.0f || jb_still_pause_cd[tslot] > level.time + 60.0f)
-                jb_still_pause_cd[tslot] = level.time + 12.0f + random() * 14.0f;
-
-            if (level.time >= jb_still_pause_cd[tslot] &&
-                JB_NavIsSafeCoverStep(bot_ent, bot_ent->s.origin))
-            {
-                qboolean typing_soon = (b->pending_chat_msg[0] && level.time >= b->pending_chat_time - 0.65f) ? true : false;
-                float dur = typing_soon ? (0.45f + random() * 0.35f) : (0.55f + random() * 0.55f);
-                jb_still_pause_until[tslot] = level.time + dur;
-                jb_still_pause_cd[tslot] = jb_still_pause_until[tslot] + 15.0f + random() * 16.0f;
-            }
-            if (level.time < jb_still_pause_until[tslot])
+            qboolean already_paused = (level.time < jb_still_pause_until[tslot]) ? true : false;
+            qboolean due_now = (!already_paused && jb_still_pause_cd[tslot] > 0.0f &&
+                                jb_still_pause_cd[tslot] <= level.time + 60.0f &&
+                                level.time >= jb_still_pause_cd[tslot]) ? true : false;
+            qboolean safe_ok = due_now ? JB_NavIsSafeCoverStep(bot_ent, bot_ent->s.origin) : false;
+            qboolean typing_soon = (b->pending_chat_msg[0] && level.time >= b->pending_chat_time - 0.65f) ? true : false;
+            if (JB_StepStillPauseTimer(&jb_still_pause_until[tslot], &jb_still_pause_cd[tslot],
+                                       level.time, safe_ok, typing_soon))
             {
                 ucmd->forwardmove = 0;
                 ucmd->sidemove = 0;

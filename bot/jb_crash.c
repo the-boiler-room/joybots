@@ -2682,18 +2682,12 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                                 VectorCopy(me->s.origin, pt_pos);
                             }
                         }
-                        /* If our closest teammate is still behind/beside us (< 120u ahead) and within 480u,
-                         * hold slightly behind them so rifle pointmen clear the first choke ahead of C4! */
-                        if (best_pt && best_prog < 120.0f && nearest_mate_d < 480.0f &&
-                            b->cr_vip_progress_time < level.time - 2.6f)
+                        /* Follow smoothly ~150u behind lead rifle pointman toward site (10/40 Hz invariant,
+                         * never stalling if pointmen die, engage, or round passes max_hold_t!) */
+                        if (best_pt && best_prog >= 90.0f && best_prog <= 460.0f)
                         {
-                            b->cr_vip_progress_time = level.time;
-                        }
-                        if (best_pt && best_prog >= 140.0f && best_prog <= 420.0f)
-                        {
-                            /* Follow smoothly ~180u behind lead rifle pointman toward site */
                             vec3_t follow_pt;
-                            VectorMA(pt_pos, -160.0f, to_site, follow_pt);
+                            VectorMA(pt_pos, -145.0f, to_site, follow_pt);
                             follow_pt[2] = pt_pos[2];
                             if (jb_cr_dist3d(follow_pt, b->goal_pos) < site_d)
                                 VectorCopy(follow_pt, b->goal_pos);
@@ -3196,40 +3190,9 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                     return true;
                 }
 
-                /* Phase 3 jb_ai_squad VIP cohesion: keep VIP tucked inside escort umbrella (<= 320u)
-                 * instead of sprinting solo 603u ahead of bodyguards into M4A1 fire!
-                 * Never stalls if guards dead, close (<400u) to exit, under direct fire, or stalled >1.8s! */
-                if (jb_sq_enabled() && alive_guards > 0 && vip_to_esc > 400.0f &&
-                    !enemy_vis && !recent_hurt && round_elapsed < 38.0f && !vip_stalled)
-                {
-                    if (lead_guard && best_guard_prog >= 70.0f && best_guard_prog <= 340.0f)
-                    {
-                        vec3_t trail_pt;
-                        VectorMA(lead_guard_pos, -110.0f, to_esc, trail_pt);
-                        trail_pt[2] = lead_guard_pos[2];
-                        if (jb_cr_dist3d(trail_pt, esc_pos) < vip_to_esc + 40.0f)
-                        {
-                            b->goal_type = JB_GOAL_CR_VIP_ESCAPE;
-                            b->goal_ent = lead_guard;
-                            b->goal_item_idx = -1;
-                            VectorCopy(trail_pt, b->goal_pos);
-                            b->goal_lock_until = level.time + 1.1f;
-                            return true;
-                        }
-                    }
-                    else if (nearest_guard && best_guard_prog < 40.0f && nearest_guard_d > 320.0f && nearest_guard_d < 780.0f)
-                    {
-                        /* VIP outran all bodyguards -> briefly regroup toward nearest escort (guaranteed navigable!) */
-                        b->goal_type = JB_GOAL_CR_VIP_ESCAPE;
-                        b->goal_ent = nearest_guard;
-                        b->goal_item_idx = -1;
-                        VectorCopy(nearest_guard->s.origin, b->goal_pos);
-                        b->goal_lock_until = level.time + 0.85f;
-                        return true;
-                    }
-                }
-
-                /* Known threat on route ahead while a lead guard is genuinely screening ahead:
+                /* Phase 3C Fix #2: NEVER slow, pause, or turn the VIP back toward lagging escorts!
+                 * Lead CSQ escorts hustle ahead (<= 350u umbrella), while the VIP drives smoothly to extraction.
+                 * Known threat on route ahead while a lead guard is genuinely screening ahead:
                  * pace closely behind lead guard (ONLY if moving forward toward exit, never backing up!) */
                 if (!urgent_exit && guard_screening_ahead && enemy_near_route && best_guard_prog > 95.0f)
                 {
@@ -3969,7 +3932,8 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
                                            (p->cr_w[JB_CR_W_AWSM] >= 0.042f &&
                                             p->cr_patience >= 0.44f &&
                                             p->cr_aggression <= 0.66f)) ? true : false;
-                if (sniper_persona && (!in_combat || enemy_dist >= 320.0f))
+                float min_awsm_d = (level.crash_gametype == VIP_MAP) ? 380.0f : 320.0f;
+                if (sniper_persona && (!in_combat || enemy_dist >= min_awsm_d))
                 {
                     float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.35f;
                     if (wpref < sfloor)

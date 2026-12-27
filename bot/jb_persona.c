@@ -1199,7 +1199,7 @@ void JB_InitGenericProfile(jb_persona_t *out, char *name_out, size_t name_cap, i
     out->bm_impact = jb_clampf(jb_generic_persona.bm_impact + j1, 0.70f, 1.35f);
     out->dm_skill = jb_clampf(jb_generic_persona.dm_skill + j1, 0.70f, 1.35f);
     out->aggression = jb_clampf(jb_generic_persona.aggression + j2, 0.25f, 0.85f);
-    out->bm_deposit_threshold = jb_clampf(jb_generic_persona.bm_deposit_threshold + crandom() * 15.0f, 30.0f, 60.0f);
+    out->bm_deposit_threshold = jb_clampf(jb_generic_persona.bm_deposit_threshold + crandom() * 12.0f, 42.0f, 65.0f);
     /* Give generic bots natural Bagman, DM & Crash playstyle archetype variety */
     switch (abs(seed) & 3)
     {

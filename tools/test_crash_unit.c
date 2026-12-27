@@ -6676,13 +6676,13 @@ int main(void)
             assert(v_suppressed < v_normal - 20.0f);
         }
 
-        /* 48B: P3-0c — Post-kill 0.16-0.24s automatic trigger follow-through + cr_low_cover_state latch! */
+        /* 48B: P3-0c — Post-kill 0.22-0.32s automatic trigger follow-through + cr_low_cover_state latch! */
         JB_CombatNoteEnemyKilled(b_ent, &jb_bots[0], e1);
         jb_bots[0].enemy = NULL;
         memset(&ucmd48, 0, sizeof(ucmd48));
         JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
         assert((ucmd48.buttons & BUTTON_ATTACK) != 0);
-        level.time += 0.30f; /* Past 0.24s follow-through -> stops firing cleanly! */
+        level.time += 0.38f; /* Past 0.32s follow-through -> stops firing cleanly! */
         memset(&ucmd48, 0, sizeof(ucmd48));
         JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
         assert((ucmd48.buttons & BUTTON_ATTACK) == 0);
@@ -6806,12 +6806,108 @@ int main(void)
         printf("  48 Phase 3A+3B (P3-0a switch>=0.15s+alert guard, post-kill+cover latch, delayed-LKP, VIP+C4 squad, portal+silent crouch, dyn_skill<=0.03): OK!\n");
     }
 
+    /* =========================================================================
+     * TEST 49: Phase 3C — Re-Peek 0.17-0.25s Delay, Non-Stalling VIP, dt-Invariant Stillness, >=0.85x Bank Target & Tick-0 Suppress
+     * ========================================================================= */
+    printf("\n=== TEST 49: Phase 3C — Re-Peek Delay, Non-Stalling VIP, dt-Invariant Stillness, Bank Floor & Tick-0 Suppress ===\n");
+    {
+        edict_t *b_ent, *e1, *vip_e, *guard_e, *vz49;
+        usercmd_t ucmd49;
+        jb_crash_sitrep_t sr49;
+        jb_persona_t p_caut, p_bold;
+        float bt_caut, bt_bold;
+        float sp_u = 0.0f, sp_cd = 100.0f;
+
+        /* 49A: jb_ai_micro occlusion re-peek (enemy_lost_time > 0 -> 0 after >= 0.14s, SAME enemy!)
+         * MUST stamp 0.17-0.25s target_switch_until and block frame-0 BUTTON_ATTACK, then fire cleanly after 0.26s! */
+        reset_world(BOMB_MAP);
+        JB_CombatLevelReset();
+        level.time = 700.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, 340.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = e1;
+        jb_bots[0].enemy_first_seen = level.time - 2.0f;
+        jb_bots[0].enemy_lost_time = level.time - 0.35f; /* Occluded for 0.35s during PEEK_HOLD! */
+        jb_bots[0].target_switch_until = 0.0f;
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+        JB_CombatUpdateTarget(b_ent, &jb_bots[0], 0.025f);
+        assert(jb_bots[0].enemy == e1 && jb_bots[0].enemy_lost_time == 0.0f);
+        assert(jb_bots[0].target_switch_until >= level.time + 0.165f &&
+               jb_bots[0].target_switch_until <= level.time + 0.255f);
+        memset(&ucmd49, 0, sizeof(ucmd49));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd49);
+        assert((ucmd49.buttons & BUTTON_ATTACK) == 0); /* ZERO frame-0 re-peek fire! */
+        level.time += 0.26f;
+        memset(&ucmd49, 0, sizeof(ucmd49));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd49);
+        assert((ucmd49.buttons & BUTTON_ATTACK) != 0); /* Fires cleanly after human re-acquisition beat! */
+
+        /* 49B: jb_ai_squad VIP NEVER slows/turns back toward lagging escorts (drives straight to escape zone!) */
+        reset_world(VIP_MAP);
+        level.time = 710.0f;
+        vz49 = &mock_edicts[25]; vz49->inuse = true; vz49->classname = "trigger_vip";
+        VectorSet(vz49->absmin, 1500.0f, -60.0f, 0.0f); VectorSet(vz49->absmax, 1620.0f, 60.0f, 96.0f);
+        JB_CrashLevelInit();
+        JB_CrashOnRoundStart();
+        level.time = 718.0f;
+        vip_e   = setup_player(0, 1, true, CRASH_VIP,    600.0f, 0.0f, 24.0f);
+        guard_e = setup_player(1, 1, true, CRASH_NORMAL, 150.0f, 0.0f, 24.0f); /* 450u behind VIP! */
+        JB_CrashBuildSitrep(vip_e, &jb_bots[0], &sr49);
+        assert(JB_CrashSelectGoal(vip_e, &jb_bots[0], &sr49) == true);
+        assert(jb_bots[0].goal_type == JB_GOAL_CR_VIP_ESCAPE);
+        assert(jb_bots[0].goal_ent == vz49);
+        assert(jb_bots[0].goal_pos[0] >= 1500.0f); /* Driving decisively to exit, NEVER backtracking to x=150! */
+
+        /* 49C: JB_StepStillPauseTimer is strictly dt-invariant (unsafe check advances cd by +2.5s -> zero 40 Hz trace spam!) */
+        assert(JB_StepStillPauseTimer(&sp_u, &sp_cd, 100.0f, false, false) == false);
+        assert(sp_cd >= 102.49f); /* Cooldown cleanly advanced instead of retrying every 25ms tick! */
+        sp_cd = 110.0f;
+        assert(JB_StepStillPauseTimer(&sp_u, &sp_cd, 110.0f, true, false) == true);
+        assert(sp_u >= 110.49f && sp_u <= 111.00f);
+        assert(sp_cd >= sp_u + 17.99f); /* Same wall-clock >= 18s cooldown at 10 Hz & 40 Hz! */
+
+        /* 49D: JB_BotComputeBankTarget enforces strict >= 0.85x floor ($119..$189) across all personas! */
+        memset(&p_caut, 0, sizeof(p_caut));
+        p_caut.bm_carrier_caution = 1.0f;
+        p_caut.bm_cash_drive = 0.0f;
+        memset(&p_bold, 0, sizeof(p_bold));
+        p_bold.bm_carrier_caution = 0.0f;
+        p_bold.bm_cash_drive = 1.0f;
+        bt_caut = JB_BotComputeBankTarget(&p_caut);
+        bt_bold = JB_BotComputeBankTarget(&p_bold);
+        assert(bt_caut >= 118.9f && bt_caut <= 120.0f); /* Exact 0.85 * $140 = $119 floor! */
+        assert(bt_bold >= 188.9f && bt_bold <= 189.1f); /* Exact 1.35 * $140 = $189 cap! */
+
+        /* 49E: Crash tick-0 occlusion suppress_follow (lost_dt == 0.0f) sustains BUTTON_ATTACK without chopping bursts! */
+        reset_world(BOMB_MAP);
+        JB_CombatLevelReset();
+        level.time = 730.0f;
+        b_ent = setup_player(0, 2, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 1, false, CRASH_NORMAL, 340.0f, 0.0f, 24.0f);
+        equip_weapon(b_ent, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = e1;
+        jb_bots[0].enemy_first_seen = level.time - 0.60f;
+        jb_bots[0].enemy_lost_time = level.time; /* Tick 0 of occlusion (lost_dt == 0.0f)! */
+        VectorCopy(e1->s.origin, jb_bots[0].enemy_last_pos);
+        VectorClear(jb_bots[0].enemy_last_vel);
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+        memset(&ucmd49, 0, sizeof(ucmd49));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.1f, &ucmd49);
+        assert((ucmd49.buttons & BUTTON_ATTACK) != 0); /* Seamless burst continuity on tick-0 occlusion! */
+
+        printf("  49 Phase 3C (re-peek>=0.17s delay, non-stalling VIP, dt-invariant stillness, bank>=0.85x [$%.0f-$%.0f], tick-0 suppress): OK!\n",
+               bt_caut, bt_bold);
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 48 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 49 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }
