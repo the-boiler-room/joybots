@@ -23,6 +23,7 @@
 #include <string.h>
 
 /* Include the real bot/jb_nav.c directly with minimal mocked Q2 game engine globals */
+#define JB_NAV_UNIT_TEST 1
 #include "../bot/jb_bot.h"
 
 game_import_t   gi;
@@ -46,6 +47,7 @@ cvar_t          cvar_gravity;
 cvar_t          cvar_chat;
 cvar_t          cvar_explore_pacifist;
 cvar_t          cvar_ai_heatmap;
+cvar_t          cvar_ai_squad;
 
 cvar_t          *jb_save_knowledge = &cvar_save;
 cvar_t          *jb_use_nod_hints  = &cvar_nod;
@@ -149,6 +151,7 @@ static qboolean seg_intersects_aabb(const vec3_t a, const vec3_t b, const vec3_t
 }
 
 static qboolean mock_ladder_enabled = false;
+static int mock_trace_calls = 0;
 static trace_t (*mock_trace_override)(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *passent, int contentmask) = NULL;
 static int (*mock_pc_override)(vec3_t p) = NULL;
 void Cmd_Activate_f(edict_t *ent) { (void)ent; }
@@ -156,6 +159,7 @@ void Cmd_Activate_f(edict_t *ent) { (void)ent; }
 static trace_t mock_trace(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, edict_t *passent, int contentmask)
 {
     trace_t tr;
+    mock_trace_calls++;
     if (mock_trace_override)
         return mock_trace_override(start, mins, maxs, end, passent, contentmask);
     (void)passent;
@@ -266,6 +270,7 @@ static cvar_t *mock_cvar(char *name, char *val, int flags)
     (void)val; (void)flags;
     if (!strcmp(name, "game")) return &cvar_game;
     if (!strcmp(name, "jb_ai_heatmap")) return &cvar_ai_heatmap;
+    if (!strcmp(name, "jb_ai_squad")) return &cvar_ai_squad;
     return &cvar_save;
 }
 static void mock_dprintf(char *fmt, ...)
@@ -709,6 +714,7 @@ int main(void)
     memset(&cvar_dmflags,    0, sizeof(cvar_dmflags));    cvar_dmflags.value = 0.0f;
     memset(&cvar_skill,      0, sizeof(cvar_skill));      cvar_skill.value = 1.0f;
     memset(&cvar_ai_heatmap, 0, sizeof(cvar_ai_heatmap)); cvar_ai_heatmap.name = "jb_ai_heatmap"; cvar_ai_heatmap.string = "1"; cvar_ai_heatmap.value = 1.0f;
+    memset(&cvar_ai_squad, 0, sizeof(cvar_ai_squad)); cvar_ai_squad.name = "jb_ai_squad"; cvar_ai_squad.string = "1"; cvar_ai_squad.value = 1.0f;
 
     gi.trace = mock_trace;
     gi.pointcontents = mock_pointcontents;
@@ -4883,8 +4889,298 @@ int main(void)
         printf("  54 Phase 2F-nav (40 BSP ladders airborne 0-tr, cliff guards, sprint NODE_LOOP, stair cache, 1.05s laser): OK!\n");
     }
 
+    printf("\n=== UNIT TEST 55: Phase 3A+3B-nav Heatmap Cap, Darkness, Crossfire, Portal, Traffic & Crash Jump ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *tgt_e = &mock_edicts[2];
+        edict_t *fire_e = &mock_edicts[19];
+        edict_t *hurt_e = &mock_edicts[20];
+        jb_bot_t b3;
+        int path[JB_MAX_PATH], plen;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        mock_trace_override = NULL;
+        mock_pc_override = NULL;
+        mock_pillar_enabled = false;
+        mock_water_enabled = false;
+        mock_num_boxes = 0;
+        globals.num_edicts = 24;
+        level.time = 1050.0f;
+        cvar_ai_heatmap.value = 1.0f;
+        cvar_ai_squad.value = 1.0f;
+        jb_ai_heatmap = &cvar_ai_heatmap;
+        jb_nav_ai_squad = &cvar_ai_squad;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->client->pers.team = 1; bot_e->groundentity = &mock_edicts[0];
+        tgt_e->inuse = true; tgt_e->health = 100; tgt_e->client = &mock_clients[1];
+        tgt_e->client->pers.team = 2;
+
+        JB_NavLevelInit("unit_p3_map");
+
+        /* 55A: jb_ai_heatmap <= 1.80x combined (heat + exposure) A* cap & 0/1 A/B gate
+         * Place at y=500 (away from mock_trace's x=[300..420],y=[-50..50] pit!).
+         * Uncapped heat(0.70)+exp(0.175)=1.875x -> 350*1.875+50 = 706.25u;
+         * Capped <=1.80x -> 350*1.80+50 = 680.0u! So nb1 (704.6u) LOSES to capped nhot (proving <=1.80x cap!),
+         * while na1 (594.6u) WINS when heatmap=1 and LOSES to direct 400u when heatmap=0! */
+        {
+            int ns = jb_nav_add_node(tv(0, 500, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int nhot = jb_nav_add_node(tv(350, 500, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int ng = jb_nav_add_node(tv(400, 500, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int na1 = jb_nav_add_node(tv(200, 720, 24), JB_NODE_WALK, JB_NF_VERIFIED);  /* 594.6u */
+            int nb1 = jb_nav_add_node(tv(200, 210, 24), JB_NODE_WALK, JB_NF_VERIFIED);  /* 704.6u */
+
+            jb_nav_add_edge(ns, nhot, JB_EDGE_WALK, false); jb_nav_add_edge(nhot, ng, JB_EDGE_WALK, false);
+            jb_nav_add_edge(ns, nb1, JB_EDGE_WALK, false);  jb_nav_add_edge(nb1, ng, JB_EDGE_WALK, false);
+            jb_nav.node_meta[nhot].danger_heat[0] = 255;
+            jb_nav.node_meta[nhot].sight_exposure = 255;
+            jb_nav.node_meta[nb1].sight_exposure = 64;
+
+            memset(&b3, 0, sizeof(b3));
+            b3.active = true; b3.desired_team = 1; b3.goal_type = JB_GOAL_BM_DEPOSIT;
+            plen = JB_NavFindPath(&b3, ns, ng, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == nhot && path[1] == ng);
+
+            jb_nav_add_edge(ns, na1, JB_EDGE_WALK, false); jb_nav_add_edge(na1, ng, JB_EDGE_WALK, false);
+            jb_nav.node_meta[na1].sight_exposure = 64;
+            plen = JB_NavFindPath(&b3, ns, ng, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == na1 && path[1] == ng);
+
+            cvar_ai_heatmap.value = 0.0f;
+            plen = JB_NavFindPath(&b3, ns, ng, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == nhot && path[1] == ng);
+            cvar_ai_heatmap.value = 1.0f;
+        }
+
+        /* 55B: JB_NavComputeDarknessRangeMult (<160u, self-lit flags, firing, burning & jb_ai_heatmap=0) */
+        {
+            int ndark = jb_nav_add_node(tv(1200, 0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int nbright = jb_nav_add_node(tv(1600, 0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            JB_NavSetNodeLuminance(ndark, 10);
+            JB_NavSetNodeLuminance(nbright, 90);
+
+            VectorSet(tgt_e->s.origin, 1200, 0, 24);
+            tgt_e->s.effects = 0; tgt_e->s.renderfx2 = 0; tgt_e->onfiretime = 0;
+            tgt_e->client->weaponstate = WEAPON_READY;
+
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) < 0.60f);
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 140.0f) == 1.0f); /* < 160u exempt */
+            tgt_e->s.effects = EF_QUAD;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->s.effects = EF_PENT;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->s.effects = EF_COLOR_SHELL;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->s.effects = 0; tgt_e->s.renderfx2 = RF2_FLAMETHROWER;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->s.renderfx2 = 0; tgt_e->onfiretime = 18;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->onfiretime = 0; tgt_e->client->weaponstate = WEAPON_FIRING;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f);
+            tgt_e->client->weaponstate = WEAPON_READY;
+            cvar_ai_heatmap.value = 0.0f;
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f); /* cvar off */
+            cvar_ai_heatmap.value = 1.0f;
+            VectorSet(tgt_e->s.origin, 1600, 0, 24);
+            assert(JB_NavComputeDarknessRangeMult(tgt_e, 500.0f) == 1.0f); /* lum >= 55 */
+        }
+
+        /* 55C: JB_NavPickCrossfireNode (O(1) 0-trace runtime, 50-130 deg crossfire & fire avoidance) */
+        {
+            vec3_t anchor = { 3000.0f, 3000.0f, 24.0f };
+            vec3_t ally_e = { 3300.0f, 3000.0f, 24.0f };
+            vec3_t out_p;
+            int n_ctr = jb_nav_add_node(anchor, JB_NODE_WALK, JB_NF_VERIFIED);
+            int n_e   = jb_nav_add_node(tv(3300, 3000, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int n_n   = jb_nav_add_node(tv(3000, 3300, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int n_w   = jb_nav_add_node(tv(2700, 3000, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int n_s   = jb_nav_add_node(tv(3000, 2700, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int n_occ = jb_nav_add_node(tv(3000, 3460, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int pick1, pick2;
+
+            jb_nav_add_edge(n_ctr, n_e, JB_EDGE_WALK, false); jb_nav_add_edge(n_e, n_ctr, JB_EDGE_WALK, false);
+            jb_nav_add_edge(n_ctr, n_n, JB_EDGE_WALK, false); jb_nav_add_edge(n_n, n_ctr, JB_EDGE_WALK, false);
+            jb_nav_add_edge(n_ctr, n_w, JB_EDGE_WALK, false); jb_nav_add_edge(n_w, n_ctr, JB_EDGE_WALK, false);
+            jb_nav_add_edge(n_ctr, n_s, JB_EDGE_WALK, false); jb_nav_add_edge(n_s, n_ctr, JB_EDGE_WALK, false);
+            jb_nav_add_edge(n_ctr, n_occ, JB_EDGE_WALK, false); jb_nav_add_edge(n_occ, n_ctr, JB_EDGE_WALK, false);
+            jb_nav.node_meta[n_n].sight_exposure = 40;
+            jb_nav.node_meta[n_s].sight_exposure = 90;
+            jb_nav.node_meta[n_e].sight_exposure = 20;
+            jb_nav.node_meta[n_w].sight_exposure = 20;
+            jb_nav.node_meta[n_occ].sight_exposure = 0;
+
+            /* Wall blocking n_occ only (y=3360..3400) -> cache rejects n_occ, picks n_n at exact 90 deg! */
+            mock_num_boxes = 1;
+            VectorSet(mock_boxes[0].mn, 2940.0f, 3360.0f, -20.0f);
+            VectorSet(mock_boxes[0].mx, 3060.0f, 3400.0f, 200.0f);
+            pick1 = JB_NavPickCrossfireNode(anchor, ally_e, 1, out_p);
+            assert(pick1 == n_n); /* Must choose 90 deg crossfire n_n (never occluded n_occ, East stack, or West)! */
+            mock_num_boxes = 0;
+
+            /* Second call MUST be O(1) with ZERO gi.trace calls! */
+            mock_trace_calls = 0;
+            pick2 = JB_NavPickCrossfireNode(anchor, ally_e, 1, out_p);
+            assert(mock_trace_calls == 0);
+            assert(pick2 == pick1);
+
+            /* Drop Molotov fire right on pick1 -> immediately shifts to the OTHER 90 deg crossfire node (n_s)! */
+            fire_e->inuse = true;
+            fire_e->solid = SOLID_TRIGGER;
+            fire_e->dmg = 15;
+            fire_e->s.effects = EF_FLAMETHROWER;
+            VectorCopy(jb_nav.nodes[pick1].origin, fire_e->s.origin);
+            jb_fire_frame = -1;
+            jb_fire_cache_time = -10.0f;
+            level.time += 0.2f;
+            pick2 = JB_NavPickCrossfireNode(anchor, ally_e, 1, out_p);
+            assert(pick2 == n_s);
+            fire_e->inuse = false; fire_e->solid = SOLID_NOT; fire_e->dmg = 0; fire_e->s.effects = 0;
+            jb_fire_frame = -1; jb_fire_cache_time = -10.0f;
+        }
+
+        /* 55D: JB_NavFindApproachPortal (visible doorway corner, NEVER occluded through-wall, <= 2 traces!) */
+        {
+            vec3_t p_bot = { 5000.0f, 5000.0f, 24.0f };
+            vec3_t p_door = { 5000.0f, 5260.0f, 24.0f };
+            vec3_t p_snd = { 5260.0f, 5260.0f, 24.0f };
+            vec3_t portal_out;
+            int nb = jb_nav_add_node(p_bot, JB_NODE_WALK, JB_NF_VERIFIED);
+            int nd = jb_nav_add_node(p_door, JB_NODE_WALK, JB_NF_VERIFIED);
+            int nsn = jb_nav_add_node(p_snd, JB_NODE_WALK, JB_NF_VERIFIED);
+            jb_nav_add_edge(nb, nd, JB_EDGE_WALK, false); jb_nav_add_edge(nd, nb, JB_EDGE_WALK, false);
+            jb_nav_add_edge(nd, nsn, JB_EDGE_WALK, false); jb_nav_add_edge(nsn, nd, JB_EDGE_WALK, false);
+
+            /* Wall separating p_bot directly from p_snd, leaving p_door visible from p_bot! */
+            mock_num_boxes = 1;
+            VectorSet(mock_boxes[0].mn, 5060.0f, 4960.0f, -20.0f);
+            VectorSet(mock_boxes[0].mx, 5140.0f, 5210.0f, 200.0f);
+
+            mock_trace_calls = 0;
+            assert(JB_NavFindApproachPortal(p_bot, p_snd, portal_out) == true);
+            assert(mock_trace_calls <= 2);
+            assert(jb_dist2d(portal_out, p_door) < 1.0f); /* Visible doorway corner, NOT occluded sound! */
+
+            /* Now seal off p_door too -> MUST return false (never stare through solid wall!) and <= 2 traces! */
+            mock_num_boxes = 2;
+            VectorSet(mock_boxes[1].mn, 4900.0f, 5100.0f, -20.0f);
+            VectorSet(mock_boxes[1].mx, 5300.0f, 5160.0f, 200.0f);
+            mock_trace_calls = 0;
+            assert(JB_NavFindApproachPortal(p_bot, p_snd, portal_out) == false);
+            assert(mock_trace_calls <= 2);
+
+            mock_num_boxes = 0;
+        }
+
+        /* 55E: JB_NavMarkTeamNodeTraffic (<= 1.25x lane split when jb_ai_squad=1, team-isolated & decays) */
+        {
+            int ts = jb_nav_add_node(tv(7000, 0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            int tla = jb_nav_add_node(tv(7200, 0, 24), JB_NODE_WALK, JB_NF_VERIFIED);     /* 400u direct lane */
+            int tlb = jb_nav_add_node(tv(7200, 92, 24), JB_NODE_WALK, JB_NF_VERIFIED);    /* ~440u parallel lane (1.10x) */
+            int tg = jb_nav_add_node(tv(7400, 0, 24), JB_NODE_WALK, JB_NF_VERIFIED);
+            jb_nav_add_edge(ts, tla, JB_EDGE_WALK, false); jb_nav_add_edge(tla, tg, JB_EDGE_WALK, false);
+            jb_nav_add_edge(ts, tlb, JB_EDGE_WALK, false); jb_nav_add_edge(tlb, tg, JB_EDGE_WALK, false);
+
+            memset(&b3, 0, sizeof(b3));
+            b3.active = true; b3.desired_team = 1;
+            plen = JB_NavFindPath(&b3, ts, tg, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == tla && path[1] == tg);
+
+            JB_NavMarkTeamNodeTraffic(1, tla);
+            JB_NavMarkTeamNodeTraffic(1, tla);
+            JB_NavMarkTeamNodeTraffic(1, tla);
+            JB_NavMarkTeamNodeTraffic(1, tla);
+            JB_NavMarkTeamNodeTraffic(1, tla); /* Clamps at 4 */
+            assert(JB_NavGetTeamNodeTraffic(1, tla) == 4);
+            assert(JB_NavGetTeamNodeTraffic(2, tla) == 0);
+
+            /* Team 1 splits to parallel lane tlb (400*1.25=500 > 440); Team 2 still takes tla! */
+            plen = JB_NavFindPath(&b3, ts, tg, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == tlb && path[1] == tg);
+            b3.desired_team = 2;
+            plen = JB_NavFindPath(&b3, ts, tg, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == tla && path[1] == tg);
+
+            /* jb_ai_squad = 0 disables lane-split bias cleanly */
+            b3.desired_team = 1;
+            cvar_ai_squad.value = 0.0f;
+            plen = JB_NavFindPath(&b3, ts, tg, path, JB_MAX_PATH);
+            assert(plen == 2 && path[0] == tla && path[1] == tg);
+            cvar_ai_squad.value = 1.0f;
+
+            /* Traffic decays back to 0 cleanly via JB_NavDecayHeat */
+            JB_NavDecayHeat(10.5f);
+            assert(JB_NavGetTeamNodeTraffic(1, tla) == 0);
+        }
+
+        /* 55F: JB_NavIsSafeCoverStep, JB_NavResetStuckForIntentionalPause, LookAhead fast-path & Crash edge-jump guard */
+        {
+            vec3_t safe_pt = { 100.0f, 100.0f, 24.0f };
+            vec3_t la_out;
+            qboolean la_peek = false;
+            VectorSet(bot_e->s.origin, 60.0f, 100.0f, 24.0f);
+            mock_trace_calls = 0;
+            assert(JB_NavIsSafeCoverStep(bot_e, safe_pt) == true);
+            assert(mock_trace_calls <= 1);
+
+            /* LookAhead endpoint-first fast-path: 1 trace on unobstructed 280u segment (was 5!) */
+            {
+                int la_n = jb_nav_add_node(tv(340.0f, 100.0f, 24.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+                memset(&b3, 0, sizeof(b3));
+                b3.path[0] = la_n; b3.path_len = 1; b3.path_idx = 0;
+                memset(jb_lookahead_cache, 0, sizeof(jb_lookahead_cache));
+                mock_trace_calls = 0;
+                assert(JB_NavComputeLookAhead(bot_e, &b3, tv(340.0f, 100.0f, 24.0f), true, la_out, &la_peek) == true);
+                assert(mock_trace_calls == 1 && !la_peek);
+            }
+
+            /* Fire rejects cover step */
+            fire_e->inuse = true; fire_e->solid = SOLID_TRIGGER; fire_e->dmg = 15; fire_e->s.effects = EF_FLAMETHROWER;
+            VectorSet(fire_e->s.origin, 110.0f, 100.0f, 24.0f);
+            jb_fire_frame = -1; jb_fire_cache_time = -10.0f;
+            level.time += 0.2f;
+            assert(JB_NavIsSafeCoverStep(bot_e, safe_pt) == false);
+            fire_e->inuse = false; fire_e->solid = SOLID_NOT; fire_e->dmg = 0; fire_e->s.effects = 0;
+            jb_fire_frame = -1; jb_fire_cache_time = -10.0f;
+
+            /* Hurt box rejects cover step */
+            hurt_e->inuse = true; hurt_e->classname = "trigger_hurt"; hurt_e->solid = SOLID_TRIGGER; hurt_e->dmg = 50;
+            VectorSet(hurt_e->absmin, 80, 80, 0); VectorSet(hurt_e->absmax, 140, 140, 64);
+            JB_NavLinkLiveItems();
+            assert(JB_NavIsSafeCoverStep(bot_e, safe_pt) == false);
+            hurt_e->inuse = false;
+            JB_NavLinkLiveItems();
+
+            /* Intentional pause resets all stuck & progress timers cleanly */
+            memset(&b3, 0, sizeof(b3));
+            b3.stuck_accum = 1.8f; b3.stuck_stage = 2; b3.box_hist_count = 12;
+            b3.path_progress_time = 10.0f; b3.goal_progress_time = 10.0f;
+            JB_NavResetStuckForIntentionalPause(&b3, bot_e);
+            assert(b3.stuck_accum == 0.0f && b3.stuck_stage == 0 && b3.box_hist_count <= 1);
+            assert(b3.stuck_ref_time == level.time && b3.path_progress_time == level.time && b3.goal_progress_time == level.time);
+
+            /* Crash live-LOS <= 650u JB_EDGE_JUMP crate-hop block vs exemptions */
+            VectorSet(bot_e->s.origin, 0.0f, 0.0f, 24.0f);
+            VectorSet(tgt_e->s.origin, 500.0f, 0.0f, 24.0f);
+            b3.enemy = tgt_e; b3.enemy_lost_time = 0.0f; b3.stuck_stage = 0; bot_e->waterlevel = 0;
+            assert(jb_crash_block_edge_jump(false, false, bot_e, &b3) == true);  /* Live LOS <= 650u -> BLOCK */
+            assert(jb_crash_block_edge_jump(false, true,  bot_e, &b3) == false); /* VIP_ESCAPE portal -> ALLOW */
+            assert(jb_crash_block_edge_jump(true,  false, bot_e, &b3) == false); /* JB_EDGE_TRICK -> ALLOW */
+            b3.enemy_lost_time = level.time;
+            assert(jb_crash_block_edge_jump(false, false, bot_e, &b3) == false); /* Out of live LOS -> ALLOW */
+            b3.enemy_lost_time = 0.0f;
+            VectorSet(tgt_e->s.origin, 700.0f, 0.0f, 24.0f);
+            assert(jb_crash_block_edge_jump(false, false, bot_e, &b3) == false); /* > 650u -> ALLOW */
+            VectorSet(tgt_e->s.origin, 500.0f, 0.0f, 24.0f);
+            b3.stuck_stage = 2;
+            assert(jb_crash_block_edge_jump(false, false, bot_e, &b3) == false); /* Hard stuck -> ALLOW */
+        }
+
+        printf("  55 Phase 3A+3B-nav (<=1.80x heat+exp cap, self-lit darkness, O(1) crossfire, <=2tr portal, lane split, Crash jump): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 54 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D/2E/2F UNIT TESTS PASSED!\n");
+    printf("\nALL 55 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2/3A+3B UNIT TESTS PASSED!\n");
     return 0;
 }

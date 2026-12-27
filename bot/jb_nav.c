@@ -5,6 +5,7 @@
  */
 
 #include "jb_bot.h"
+#include "jb_nav.h"
 #include "../g_func.h"
 #include <math.h>
 #include <stdio.h>
@@ -23,6 +24,7 @@ extern int __stdcall MoveFileExA(const char *lpExistingFileName, const char *lpN
 #endif
 
 cvar_t *jb_ai_heatmap = NULL;
+static cvar_t *jb_nav_ai_squad = NULL;
 
 static qboolean jb_heatmap_enabled(void)
 {
@@ -31,6 +33,15 @@ static qboolean jb_heatmap_enabled(void)
     if (!jb_ai_heatmap)
         return true;
     return (jb_ai_heatmap->value != 0.0f) ? true : false;
+}
+
+static qboolean jb_squad_enabled(void)
+{
+    if (!jb_nav_ai_squad && gi.cvar)
+        jb_nav_ai_squad = gi.cvar("jb_ai_squad", "1", 0);
+    if (!jb_nav_ai_squad)
+        return true;
+    return (jb_nav_ai_squad->value != 0.0f) ? true : false;
 }
 
 static qboolean jb_is_spawn_classname(const char *cn)
@@ -186,6 +197,26 @@ typedef struct {
 } jb_stair_cache_t;
 static jb_stair_cache_t jb_stair_cache[JB_STAIR_CACHE_SIZE];
 static int              jb_stair_cache_cursor = 0;
+
+#define JB_TRAFFIC_MAX_NODES     4096
+#define JB_MAX_OVERWATCH_ANCHORS 8
+#define JB_MAX_OVERWATCH_NODES   16
+static byte  jb_team_traffic[2][JB_TRAFFIC_MAX_NODES];
+static float jb_team_traffic_decay_accum = 0.0f;
+
+typedef struct {
+    qboolean valid;
+    vec3_t   anchor;
+    int      nodes[JB_MAX_OVERWATCH_NODES];
+    float    dir_xy[JB_MAX_OVERWATCH_NODES][2];
+    float    dist2d[JB_MAX_OVERWATCH_NODES];
+    float    base_score[JB_MAX_OVERWATCH_NODES];
+    int      num_nodes;
+    int      built_num_nodes;
+} jb_overwatch_cache_t;
+static jb_overwatch_cache_t jb_overwatch_cache[JB_MAX_OVERWATCH_ANCHORS];
+static int                  jb_num_overwatch_anchors = 0;
+static int                  jb_overwatch_cursor = 0;
 static float    jb_sight_scan_time[MAX_CLIENTS];
 static int      jb_sight_scan_cursor[MAX_CLIENTS];
 static float    jb_escape_jump_until[MAX_CLIENTS];
@@ -234,6 +265,11 @@ static void jb_nav_reset_runtime_caches(void)
     memset(jb_hurt_box_arm_at, 0, sizeof(jb_hurt_box_arm_at));
     memset(jb_stair_cache, 0, sizeof(jb_stair_cache));
     jb_stair_cache_cursor = 0;
+    memset(jb_team_traffic, 0, sizeof(jb_team_traffic));
+    jb_team_traffic_decay_accum = 0.0f;
+    memset(jb_overwatch_cache, 0, sizeof(jb_overwatch_cache));
+    jb_num_overwatch_anchors = 0;
+    jb_overwatch_cursor = 0;
     jb_hurt_timer_refresh_time = -10.0f;
     jb_num_ladder_pts = 0;
     jb_ladder_pts_ready = false;
@@ -1652,7 +1688,27 @@ void JB_NavDecayHeat(float dt)
     int i;
     float factor;
 
-    if (dt <= 0.0f || !jb_nav.node_meta || jb_nav.num_nodes <= 0)
+    if (dt <= 0.0f)
+        return;
+
+    /* Decay per-team lane traffic counters (0..4 -> decays 1 step every 2.5s) */
+    jb_team_traffic_decay_accum += dt;
+    if (jb_team_traffic_decay_accum >= 2.5f)
+    {
+        int steps = (int)(jb_team_traffic_decay_accum / 2.5f);
+        int lim = (jb_nav.num_nodes < JB_TRAFFIC_MAX_NODES) ? jb_nav.num_nodes : JB_TRAFFIC_MAX_NODES;
+        if (steps < 1) steps = 1;
+        jb_team_traffic_decay_accum -= (float)steps * 2.5f;
+        for (i = 0; i < lim; i++)
+        {
+            if (jb_team_traffic[0][i] > 0)
+                jb_team_traffic[0][i] = (jb_team_traffic[0][i] > steps) ? (byte)(jb_team_traffic[0][i] - steps) : 0;
+            if (jb_team_traffic[1][i] > 0)
+                jb_team_traffic[1][i] = (jb_team_traffic[1][i] > steps) ? (byte)(jb_team_traffic[1][i] - steps) : 0;
+        }
+    }
+
+    if (!jb_nav.node_meta || jb_nav.num_nodes <= 0)
         return;
 
     jb_heat_auto_time = level.time;
@@ -1673,6 +1729,556 @@ void JB_NavDecayHeat(float dt)
         if (jb_nav.node_meta[i].danger_heat[1] > 0)
             jb_nav.node_meta[i].danger_heat[1] = (byte)floorf((float)jb_nav.node_meta[i].danger_heat[1] * factor);
     }
+}
+
+static int jb_point_hurt_hazard(const vec3_t pos);
+
+/* =========================================================================
+ * Phase 3A/3B Tactical Spatial Helpers:
+ *   - JB_NavComputeDarknessRangeMult (self-lit + <160u exempt, jb_ai_heatmap gated)
+ *   - JB_NavMarkTeamNodeTraffic / JB_NavGetTeamNodeTraffic (jb_ai_squad lane split)
+ *   - JB_NavPickCrossfireNode (O(1) pre-cached 50-130 deg crossfire overwatch)
+ *   - JB_NavFindApproachPortal (<= 2 traces, zero through-wall tracking)
+ *   - JB_NavIsSafeCoverStep (0-1 trace fire/hurt/drop/water guard)
+ *   - JB_NavResetStuckForIntentionalPause (stuck-safe stillness pause helper)
+ * ========================================================================= */
+float JB_NavComputeDarknessRangeMult(const edict_t *target, float dist)
+{
+    float lum, dark_t, mult;
+
+    if (!jb_heatmap_enabled())
+        return 1.0f;
+    if (!target || dist < 160.0f)
+        return 1.0f;
+
+    /* Self-lit targets never benefit from dark-corner stealth attenuation */
+    if ((target->s.effects & (EF_QUAD | EF_PENT | EF_COLOR_SHELL | EF_ROCKET | EF_BLASTER | EF_FLAMETHROWER)) ||
+        (target->s.renderfx2 & RF2_FLAMETHROWER) ||
+        target->onfiretime > 0 ||
+        (target->client && target->client->weaponstate == WEAPON_FIRING))
+    {
+        return 1.0f;
+    }
+
+    lum = JB_NavGetAmbientLuminance(target->s.origin);
+    if (lum >= 55.0f)
+        return 1.0f;
+
+    dark_t = (55.0f - lum) / 55.0f;
+    mult = 1.0f - 0.55f * dark_t;
+    if (mult < 0.45f) mult = 0.45f;
+    if (mult > 1.0f)  mult = 1.0f;
+    return mult;
+}
+
+void JB_NavMarkTeamNodeTraffic(int team, int node_idx)
+{
+    int slot;
+    if ((team != 1 && team != 2) || node_idx < 0 || node_idx >= jb_nav.num_nodes || node_idx >= JB_TRAFFIC_MAX_NODES)
+        return;
+    slot = jb_heat_team_slot(team);
+    if (jb_team_traffic[slot][node_idx] < 4)
+        jb_team_traffic[slot][node_idx]++;
+}
+
+int JB_NavGetTeamNodeTraffic(int team, int node_idx)
+{
+    if ((team != 1 && team != 2) || node_idx < 0 || node_idx >= jb_nav.num_nodes || node_idx >= JB_TRAFFIC_MAX_NODES)
+        return 0;
+    return (int)jb_team_traffic[jb_heat_team_slot(team)][node_idx];
+}
+
+static jb_overwatch_cache_t *jb_overwatch_get_or_build(const vec3_t anchor)
+{
+    int i, oct, k, slot = -1;
+    jb_overwatch_cache_t *oc;
+    int cand_id[8][6];
+    float cand_sc[8][6];
+    int cand_cnt[8];
+    vec3_t anchor_eye;
+
+    if (!anchor || !jb_nav.nodes || jb_nav.num_nodes <= 0)
+        return NULL;
+
+    for (i = 0; i < jb_num_overwatch_anchors; i++)
+    {
+        if (jb_overwatch_cache[i].valid &&
+            jb_overwatch_cache[i].built_num_nodes == jb_nav.num_nodes &&
+            jb_dist3d(jb_overwatch_cache[i].anchor, anchor) <= 64.0f)
+        {
+            return &jb_overwatch_cache[i];
+        }
+    }
+
+    if (jb_num_overwatch_anchors < JB_MAX_OVERWATCH_ANCHORS)
+    {
+        slot = jb_num_overwatch_anchors++;
+    }
+    else
+    {
+        slot = jb_overwatch_cursor;
+        jb_overwatch_cursor = (jb_overwatch_cursor + 1) % JB_MAX_OVERWATCH_ANCHORS;
+    }
+
+    oc = &jb_overwatch_cache[slot];
+    memset(oc, 0, sizeof(*oc));
+    VectorCopy(anchor, oc->anchor);
+    oc->built_num_nodes = jb_nav.num_nodes;
+    oc->valid = true;
+
+    memset(cand_cnt, 0, sizeof(cand_cnt));
+    for (i = 0; i < jb_nav.num_nodes; i++)
+    {
+        const jb_node_t *n = &jb_nav.nodes[i];
+        float dx, dy, dz, d2d, ang_deg, sc;
+        int pos;
+
+        if (n->type == JB_NODE_AIR || n->type == JB_NODE_LADDER || n->num_edges < 1)
+            continue;
+        if (JB_NavNodeIsWater(i))
+            continue;
+        dx = n->origin[0] - anchor[0];
+        dy = n->origin[1] - anchor[1];
+        dz = n->origin[2] - anchor[2];
+        if (fabsf(dz) > 140.0f)
+            continue;
+        d2d = sqrtf(dx * dx + dy * dy);
+        if (d2d < 140.0f || d2d > 600.0f)
+            continue;
+        if (JB_NavPointInHazardPush(n->origin) || jb_point_hurt_hazard(n->origin) > 0)
+            continue;
+
+        ang_deg = JB_AngleMod((float)(atan2((double)dy, (double)dx) * (180.0 / JB_PI)) + 22.5f);
+        oct = ((int)(ang_deg / 45.0f)) & 7;
+
+        /* Pre-score: prefer 180-520u sweet spot, retreat connectivity, lower exposure, slight elevation */
+        sc = 100.0f - fabsf(d2d - 320.0f) * 0.16f;
+        if (d2d >= 180.0f && d2d <= 520.0f)
+            sc += 35.0f;
+        if (n->num_edges >= 2)
+            sc += 18.0f;
+        if (dz >= 0.0f && dz <= 96.0f)
+            sc += 12.0f;
+        if (jb_nav.node_meta)
+            sc += (1.0f - JB_NavGetNodeExposure(i)) * 22.0f;
+
+        /* Insert into top-6 per octant (caps total LOS traces <= 48 ONCE per anchor per level!) */
+        if (cand_cnt[oct] < 6)
+        {
+            pos = cand_cnt[oct]++;
+            cand_id[oct][pos] = i;
+            cand_sc[oct][pos] = sc;
+        }
+        else if (sc > cand_sc[oct][5])
+        {
+            pos = 5;
+            cand_id[oct][pos] = i;
+            cand_sc[oct][pos] = sc;
+        }
+        else
+        {
+            continue;
+        }
+        while (pos > 0 && cand_sc[oct][pos] > cand_sc[oct][pos - 1])
+        {
+            int tid = cand_id[oct][pos - 1];
+            float tsc = cand_sc[oct][pos - 1];
+            cand_id[oct][pos - 1] = cand_id[oct][pos];
+            cand_sc[oct][pos - 1] = cand_sc[oct][pos];
+            cand_id[oct][pos] = tid;
+            cand_sc[oct][pos] = tsc;
+            pos--;
+        }
+    }
+
+    VectorCopy(anchor, anchor_eye);
+    anchor_eye[2] += 22.0f;
+    for (oct = 0; oct < 8 && oc->num_nodes < JB_MAX_OVERWATCH_NODES; oct++)
+    {
+        int kept = 0;
+        for (k = 0; k < cand_cnt[oct] && kept < 2 && oc->num_nodes < JB_MAX_OVERWATCH_NODES; k++)
+        {
+            int nid = cand_id[oct][k];
+            vec3_t n_eye;
+            float dx, dy, d2d;
+            VectorCopy(jb_nav.nodes[nid].origin, n_eye);
+            n_eye[2] += 22.0f;
+            if (gi.trace && !JB_NavHasVisionLOS(n_eye, anchor_eye, NULL, NULL))
+                continue;
+            dx = jb_nav.nodes[nid].origin[0] - anchor[0];
+            dy = jb_nav.nodes[nid].origin[1] - anchor[1];
+            d2d = sqrtf(dx * dx + dy * dy);
+            if (d2d < 1.0f)
+                continue;
+            oc->nodes[oc->num_nodes] = nid;
+            oc->dir_xy[oc->num_nodes][0] = dx / d2d;
+            oc->dir_xy[oc->num_nodes][1] = dy / d2d;
+            oc->dist2d[oc->num_nodes] = d2d;
+            oc->base_score[oc->num_nodes] = cand_sc[oct][k];
+            oc->num_nodes++;
+            kept++;
+        }
+    }
+    return oc;
+}
+
+static void jb_overwatch_precache_map(void)
+{
+    int i;
+    if (!jb_nav.nodes || jb_nav.num_nodes <= 0)
+        return;
+    for (i = 0; i < jb_nav.num_items && jb_num_overwatch_anchors < JB_MAX_OVERWATCH_ANCHORS; i++)
+    {
+        if (jb_nav.items[i].kind == JB_ITEM_SAFE_DRAGONS || jb_nav.items[i].kind == JB_ITEM_SAFE_NIKKI)
+            jb_overwatch_get_or_build(jb_nav.items[i].origin);
+    }
+#ifdef JB_MOD_CRASH
+    for (i = 0; i < jb_nav.num_cr_bomb_sites && jb_num_overwatch_anchors < JB_MAX_OVERWATCH_ANCHORS; i++)
+        jb_overwatch_get_or_build(jb_nav.cr_bomb_sites[i].center);
+    for (i = 0; i < jb_nav.num_cr_vip_zones && jb_num_overwatch_anchors < JB_MAX_OVERWATCH_ANCHORS; i++)
+        jb_overwatch_get_or_build(jb_nav.cr_vip_zones[i].center);
+#endif
+}
+
+int JB_NavPickCrossfireNode(const vec3_t anchor, const vec3_t ally_pos, int has_ally, vec3_t out_pos)
+{
+    jb_overwatch_cache_t *oc;
+    float ally_dir[2] = { 0.0f, 0.0f };
+    qboolean ally_valid = false;
+    int k, best_nid = -1;
+    float best_sc = -1e9f;
+
+    if (!anchor || !jb_nav.nodes || jb_nav.num_nodes <= 0)
+        return -1;
+
+    oc = jb_overwatch_get_or_build(anchor);
+    if (!oc || oc->num_nodes <= 0)
+        return -1;
+
+    if (has_ally && ally_pos)
+    {
+        float adx = ally_pos[0] - anchor[0];
+        float ady = ally_pos[1] - anchor[1];
+        float ad2 = sqrtf(adx * adx + ady * ady);
+        if (ad2 >= 16.0f)
+        {
+            ally_dir[0] = adx / ad2;
+            ally_dir[1] = ady / ad2;
+            ally_valid = true;
+        }
+    }
+
+    jb_refresh_fire_cache();
+    for (k = 0; k < oc->num_nodes; k++)
+    {
+        int nid = oc->nodes[k];
+        float sc;
+        if (nid < 0 || nid >= jb_nav.num_nodes)
+            continue;
+        if (jb_fire_count > 0 && JB_NavPointNearFire(jb_nav.nodes[nid].origin, 90.0f, NULL, NULL))
+            continue;
+        if (jb_point_hurt_hazard(jb_nav.nodes[nid].origin) > 0)
+            continue;
+
+        sc = oc->base_score[k];
+        if (ally_valid)
+        {
+            float cos_a = oc->dir_xy[k][0] * ally_dir[0] + oc->dir_xy[k][1] * ally_dir[1];
+            float ang_deg;
+            if (cos_a > 1.0f) cos_a = 1.0f;
+            if (cos_a < -1.0f) cos_a = -1.0f;
+            ang_deg = acosf(cos_a) * (180.0f / JB_PI);
+
+            if (ang_deg >= 50.0f && ang_deg <= 130.0f)
+                sc += 120.0f - fabsf(ang_deg - 90.0f) * 0.8f;
+            else if (ang_deg < 35.0f)
+                sc -= 90.0f;
+            else if (ang_deg > 150.0f)
+                sc -= 45.0f;
+
+            if (jb_dist2d(jb_nav.nodes[nid].origin, ally_pos) < 120.0f)
+                sc -= 85.0f;
+        }
+        if (sc > best_sc)
+        {
+            best_sc = sc;
+            best_nid = nid;
+        }
+    }
+
+    if (best_nid >= 0 && out_pos)
+        VectorCopy(jb_nav.nodes[best_nid].origin, out_pos);
+    return best_nid;
+}
+
+static qboolean jb_portal_point_visible(const vec3_t bot_eye, const vec3_t cand_pos, int *traces_left)
+{
+    vec3_t cand_eye;
+    trace_t tr;
+    if (!traces_left || *traces_left <= 0 || !gi.trace)
+        return false;
+    (*traces_left)--;
+    VectorCopy(cand_pos, cand_eye);
+    cand_eye[2] += 22.0f;
+    tr = gi.trace((vec_t *)bot_eye, vec3_origin, vec3_origin, cand_eye, NULL, MASK_OPAQUE);
+    return (!tr.startsolid && tr.fraction >= 0.96f) ? true : false;
+}
+
+qboolean JB_NavFindApproachPortal(const vec3_t bot_pos, const vec3_t sound_pos, vec3_t out_portal_pos)
+{
+    vec3_t bot_eye;
+    int traces_left = 2;
+    int tested[2] = { -1, -1 };
+    int num_tested = 0;
+    int n_bot = -1, n_snd = -1;
+
+    if (!bot_pos || !sound_pos || !out_portal_pos || !gi.trace)
+        return false;
+
+    VectorCopy(bot_pos, bot_eye);
+    bot_eye[2] += 22.0f;
+
+    if (jb_nav.nodes && jb_nav.num_nodes > 0)
+    {
+        n_bot = jb_nav_find_nearest_ex((vec_t *)bot_pos, 260.0f, false, NULL, false);
+        n_snd = jb_nav_find_nearest_ex((vec_t *)sound_pos, 320.0f, false, NULL, false);
+
+        /* Step A: Cheap stack-bounded best-first search (<= 64 pool, <= 8 hops, 0 heap allocs, 0 traces) */
+        if (n_bot >= 0 && n_snd >= 0 && n_bot != n_snd)
+        {
+            int q_node[64], q_prev[64], q_hop[64];
+            float q_g[64], q_f[64];
+            byte q_closed[64];
+            int pool_n = 1, exp_i, goal_slot = -1;
+
+            q_node[0] = n_bot;
+            q_prev[0] = -1;
+            q_hop[0] = 0;
+            q_g[0] = 0.0f;
+            q_f[0] = jb_dist3d(jb_nav.nodes[n_bot].origin, jb_nav.nodes[n_snd].origin);
+            q_closed[0] = 0;
+
+            for (exp_i = 0; exp_i < 48; exp_i++)
+            {
+                int best = -1, pi, ei, cur;
+                float best_f = 1e9f;
+                for (pi = 0; pi < pool_n; pi++)
+                {
+                    if (!q_closed[pi] && q_f[pi] < best_f)
+                    {
+                        best_f = q_f[pi];
+                        best = pi;
+                    }
+                }
+                if (best < 0)
+                    break;
+                q_closed[best] = 1;
+                cur = q_node[best];
+                if (cur == n_snd)
+                {
+                    goal_slot = best;
+                    break;
+                }
+                if (q_hop[best] >= 8)
+                    continue;
+
+                for (ei = 0; ei < jb_nav.nodes[cur].num_edges; ei++)
+                {
+                    const jb_edge_t *e = &jb_nav.nodes[cur].edges[ei];
+                    int nb = e->to, ex_idx = -1;
+                    float ng, nf;
+                    if (nb < 0 || nb >= jb_nav.num_nodes || jb_nav.nodes[nb].type == JB_NODE_AIR)
+                        continue;
+                    if (e->move_type == JB_EDGE_TELEPORT)
+                        continue;
+                    ng = q_g[best] + jb_dist3d(jb_nav.nodes[cur].origin, jb_nav.nodes[nb].origin);
+                    nf = ng + jb_dist3d(jb_nav.nodes[nb].origin, jb_nav.nodes[n_snd].origin);
+
+                    for (pi = 0; pi < pool_n; pi++)
+                    {
+                        if (q_node[pi] == nb) { ex_idx = pi; break; }
+                    }
+                    if (ex_idx >= 0)
+                    {
+                        if (!q_closed[ex_idx] && ng < q_g[ex_idx])
+                        {
+                            q_g[ex_idx] = ng;
+                            q_f[ex_idx] = nf;
+                            q_prev[ex_idx] = best;
+                            q_hop[ex_idx] = q_hop[best] + 1;
+                        }
+                    }
+                    else if (pool_n < 64)
+                    {
+                        q_node[pool_n] = nb;
+                        q_prev[pool_n] = best;
+                        q_hop[pool_n] = q_hop[best] + 1;
+                        q_g[pool_n] = ng;
+                        q_f[pool_n] = nf;
+                        q_closed[pool_n] = 0;
+                        pool_n++;
+                    }
+                }
+            }
+
+            if (goal_slot >= 0)
+            {
+                int rev[12], path[12], plen = 0, s = goal_slot, k;
+                int cands[2] = { -1, -1 }, ncands = 0, k_far = -1;
+                while (s >= 0 && plen < 12)
+                {
+                    rev[plen++] = q_node[s];
+                    s = q_prev[s];
+                }
+                for (k = 0; k < plen; k++)
+                    path[k] = rev[plen - 1 - k];
+
+                /* Pick farthest path node <= 450u (preferring doorway before n_snd when plen >= 3),
+                 * plus immediate first hop path[1] as fallback -> at most 2 LOS traces! */
+                for (k = 1; k < plen; k++)
+                {
+                    float d3 = jb_dist3d(bot_pos, jb_nav.nodes[path[k]].origin);
+                    float d2 = jb_dist2d(bot_pos, jb_nav.nodes[path[k]].origin);
+                    if (d3 <= 450.0f && d2 >= 32.0f)
+                        k_far = k;
+                }
+                if (k_far >= 1)
+                {
+                    int k_primary = (plen >= 3 && k_far == plen - 1) ? (plen - 2) : k_far;
+                    if (k_primary >= 1 && jb_dist3d(bot_pos, jb_nav.nodes[path[k_primary]].origin) <= 450.0f &&
+                        jb_dist2d(bot_pos, jb_nav.nodes[path[k_primary]].origin) >= 32.0f)
+                        cands[ncands++] = path[k_primary];
+                    else
+                        cands[ncands++] = path[k_far];
+                }
+                if (plen >= 2 && path[1] != cands[0] &&
+                    jb_dist3d(bot_pos, jb_nav.nodes[path[1]].origin) <= 450.0f &&
+                    jb_dist2d(bot_pos, jb_nav.nodes[path[1]].origin) >= 32.0f)
+                {
+                    cands[ncands++] = path[1];
+                }
+
+                for (k = 0; k < ncands && traces_left > 0; k++)
+                {
+                    int cn = cands[k];
+                    if (num_tested < 2) tested[num_tested++] = cn;
+                    if (jb_portal_point_visible(bot_eye, jb_nav.nodes[cn].origin, &traces_left))
+                    {
+                        VectorCopy(jb_nav.nodes[cn].origin, out_portal_pos);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        /* Step B: Visible 1-hop neighbor in the direction of sound_pos within 450u (uses remaining trace budget) */
+        if (n_bot >= 0 && traces_left > 0)
+        {
+            vec3_t to_snd;
+            float d_bot_snd = jb_dist3d(bot_pos, sound_pos);
+            int top_nb[2] = { -1, -1 };
+            float top_sc[2] = { -1e9f, -1e9f };
+            int ei, k;
+
+            VectorSubtract(sound_pos, bot_pos, to_snd);
+            if (VectorLength(to_snd) > 4.0f)
+                VectorNormalize(to_snd);
+
+            for (ei = 0; ei < jb_nav.nodes[n_bot].num_edges; ei++)
+            {
+                int nb = jb_nav.nodes[n_bot].edges[ei].to;
+                float d3, d2, d_nb_snd, dot, sc;
+                vec3_t to_nb;
+                if (nb < 0 || nb >= jb_nav.num_nodes || jb_nav.nodes[nb].type == JB_NODE_AIR)
+                    continue;
+                if ((num_tested >= 1 && tested[0] == nb) || (num_tested >= 2 && tested[1] == nb))
+                    continue;
+                d3 = jb_dist3d(bot_pos, jb_nav.nodes[nb].origin);
+                d2 = jb_dist2d(bot_pos, jb_nav.nodes[nb].origin);
+                if (d3 > 450.0f || d2 < 32.0f || fabsf(jb_nav.nodes[nb].origin[2] - bot_pos[2]) > 128.0f)
+                    continue;
+                VectorSubtract(jb_nav.nodes[nb].origin, bot_pos, to_nb);
+                VectorNormalize(to_nb);
+                dot = DotProduct(to_nb, to_snd);
+                d_nb_snd = jb_dist3d(jb_nav.nodes[nb].origin, sound_pos);
+                if (dot < 0.10f && d_nb_snd >= d_bot_snd - 24.0f)
+                    continue;
+                sc = dot * 1.5f + (d_bot_snd - d_nb_snd) / 300.0f;
+                if (sc > top_sc[0])
+                {
+                    top_sc[1] = top_sc[0]; top_nb[1] = top_nb[0];
+                    top_sc[0] = sc; top_nb[0] = nb;
+                }
+                else if (sc > top_sc[1])
+                {
+                    top_sc[1] = sc; top_nb[1] = nb;
+                }
+            }
+
+            for (k = 0; k < 2 && top_nb[k] >= 0 && traces_left > 0; k++)
+            {
+                if (jb_portal_point_visible(bot_eye, jb_nav.nodes[top_nb[k]].origin, &traces_left))
+                {
+                    VectorCopy(jb_nav.nodes[top_nb[k]].origin, out_portal_pos);
+                    return true;
+                }
+            }
+        }
+    }
+
+    /* Step C: Same-room unobstructed sound_pos check (NEVER returns occluded point behind a wall!) */
+    if (traces_left > 0 && (n_bot < 0 || n_bot == n_snd) &&
+        jb_dist3d(bot_pos, sound_pos) <= 450.0f && jb_dist2d(bot_pos, sound_pos) >= 32.0f)
+    {
+        if (jb_portal_point_visible(bot_eye, sound_pos, &traces_left))
+        {
+            VectorCopy(sound_pos, out_portal_pos);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+qboolean JB_NavIsSafeCoverStep(edict_t *ent, const vec3_t cand_pos)
+{
+    if (!ent || !cand_pos)
+        return false;
+
+    jb_refresh_fire_cache();
+    if (jb_fire_count > 0 && JB_NavPointNearFire(cand_pos, 72.0f, NULL, NULL))
+        return false;
+    if (jb_point_hurt_hazard(cand_pos) > 0)
+        return false;
+    if (JB_NavPointDropHazardous(ent, cand_pos))
+        return false;
+    if (!JB_NavEntInDeepWater(ent) && gi.pointcontents &&
+        (gi.pointcontents((vec_t *)cand_pos) & CONTENTS_WATER))
+        return false;
+    return true;
+}
+
+void JB_NavResetStuckForIntentionalPause(jb_bot_t *b, edict_t *ent)
+{
+    int slot = -1;
+    if (!b || !ent)
+        return;
+    if (g_edicts && ent->client)
+    {
+        slot = (int)(ent - g_edicts - 1);
+        if (slot < 0 || slot >= MAX_CLIENTS)
+            slot = -1;
+    }
+    VectorCopy(ent->s.origin, b->stuck_ref_pos);
+    b->stuck_ref_time = level.time;
+    b->stuck_accum = 0.0f;
+    b->stuck_stage = 0;
+    b->path_progress_time = level.time;
+    b->goal_progress_time = level.time;
+    if (slot >= 0)
+        jb_hover_ref_time[slot] = 0.0f;
+    JB_NavResetBoxTrap(b, ent->s.origin);
+    JB_NavResetMacroLoop(b, ent->s.origin);
 }
 
 static void jb_nav_auto_decay_heat(void)
@@ -11083,6 +11689,7 @@ void JB_NavLevelInit(const char *mapname)
         jb_nav_compute_sight_exposure();
     }
 
+    jb_overwatch_precache_map();
     jb_nav.last_save_time = level.time;
 }
 
@@ -11093,6 +11700,7 @@ void JB_NavLevelShutdown(void)
     jb_nav.loaded = false;
     jb_nav.dirty = false;
     jb_nav_free_storage();
+    jb_nav_reset_runtime_caches();
     memset(&jb_nav, 0, sizeof(jb_nav));
     memset(jb_hurt_boxes, 0, sizeof(jb_hurt_boxes));
     jb_num_hurt_boxes = 0;
@@ -12543,7 +13151,7 @@ void JB_NavScanSight(edict_t *bot_ent, jb_bot_t *b)
         return;
 
     /* 40 Hz Trace & CPU Surgery: throttle item-sight discovery scans to ~3.3 Hz (0.30s per bot)
-     * and cap LOS raycasts to <= 4 round-robin per scan (-50..-110 tr/t on item-dense maps!). */
+     * and cap LOS raycasts to <= 3 round-robin per scan (goal item prio_idx always checked first!). */
     if (g_edicts && bot_ent->client)
     {
         slot = (int)(bot_ent - g_edicts - 1);
@@ -12581,7 +13189,7 @@ void JB_NavScanSight(edict_t *bot_ent, jb_bot_t *b)
         vec3_t target, to_it;
         qboolean live_avail, is_static_landmark, is_static_spawn, already_seen, eff_known_avail;
 
-        if (los_traces >= 4)
+        if (los_traces >= 3)
             break;
 
         if (step == -1)
@@ -12653,8 +13261,8 @@ void JB_NavScanSight(edict_t *bot_ent, jb_bot_t *b)
                 continue;
         }
 
-        /* O(1) Lightmap luminance darkness attenuation (only needed when d > 0.45 * max_sight!) */
-        if (d > max_sight * 0.45f)
+        /* O(1) Lightmap luminance darkness attenuation (strictly gated by jb_ai_heatmap cvar!) */
+        if (d > max_sight * 0.45f && jb_heatmap_enabled())
         {
             if (it->nearest_node >= 0 && it->nearest_node < jb_nav.num_nodes && jb_nav.node_meta)
                 lum = (float)jb_nav.node_meta[it->nearest_node].ambient_lum;
@@ -13169,12 +13777,14 @@ int JB_NavFindPath(jb_bot_t *b, int start_node, int goal_node, int *out_path, in
                 !JB_NavNodeIsWater(nxt))
                 continue;
 
-            /* .jbk v8 Death-Heat weighted A* (gated by jb_ai_heatmap cvar, strictly capped <= 1.80x
-             * edge cost so single-entry enclosed bomb sites are NEVER boycotted!) */
+            /* .jbk v8 Death-Heat + Sightline-Exposure weighted A* (gated by jb_ai_heatmap cvar,
+             * strictly capped <= 1.80x edge cost so single-entry enclosed bomb sites are NEVER boycotted!) */
             if (b && jb_nav.node_meta && !JB_IsExplorePacifist() && jb_heatmap_enabled())
             {
                 int heat_team = b->desired_team;
-                float heat;
+                float heat, exp_excess, exp_pen = 0.0f;
+                float heat_scale = 0.45f;
+                float exp_scale = 0.15f;
                 if (g_edicts)
                 {
                     int bslot = (int)(b - jb_bots);
@@ -13182,27 +13792,62 @@ int JB_NavFindPath(jb_bot_t *b, int start_node, int goal_node, int *out_path, in
                         heat_team = g_edicts[bslot + 1].client->pers.team;
                 }
                 heat = JB_NavGetNodeHeat(nxt, heat_team);
-                if (heat > 0.01f)
-                {
-                    float heat_scale = 0.45f;
+                exp_excess = JB_NavGetNodeExposure(nxt) - 0.50f;
 #ifdef JB_MOD_CRASH
-                    if (g_edicts)
+                if (g_edicts)
+                {
+                    int bslot = (int)(b - jb_bots);
+                    if (bslot >= 0 && bslot < MAX_CLIENTS && g_edicts[bslot + 1].crashType == CRASH_VIP)
                     {
-                        int bslot = (int)(b - jb_bots);
-                        if (bslot >= 0 && bslot < MAX_CLIENTS && g_edicts[bslot + 1].crashType == CRASH_VIP)
-                            heat_scale = 0.80f;
+                        heat_scale = 0.80f;
+                        exp_scale = 0.35f;
                     }
-                    if (b->profile.cr_patience > 0.55f)
-                        heat_scale += (b->profile.cr_patience - 0.55f) * 0.60f;
+                }
+                if (b->profile.cr_patience > 0.55f)
+                {
+                    heat_scale += (b->profile.cr_patience - 0.55f) * 0.60f;
+                    exp_scale = 0.35f;
+                }
 #endif
-                    if (b->goal_type == JB_GOAL_BM_DEPOSIT)
-                        heat_scale += 0.25f;
-                    else if (b->profile.aggression > 0.65f)
-                        heat_scale *= 0.60f;
+                if (b->goal_type == JB_GOAL_BM_DEPOSIT)
+                {
+                    heat_scale += 0.25f;
+                    exp_scale = 0.35f;
+                }
+                else if (b->profile.aggression > 0.65f)
+                {
+                    heat_scale *= 0.60f;
+                    exp_scale = 0.0f;
+                }
+                if (exp_excess > 0.0f && exp_scale > 0.0f)
+                    exp_pen = exp_excess * exp_scale;
+                if (heat > 0.01f || exp_pen > 0.005f)
+                {
+                    float hmult = 1.0f + heat * heat_scale + exp_pen;
+                    if (hmult > 1.80f) hmult = 1.80f;
+                    cost *= hmult;
+                }
+            }
+
+            /* Phase 3B jb_ai_squad team lane-congestion soft cost (<= 1.25x so teammates split parallel lanes!) */
+            if (b && nxt < JB_TRAFFIC_MAX_NODES && !JB_IsExplorePacifist() && jb_squad_enabled())
+            {
+                int t_team = b->desired_team;
+                if (g_edicts)
+                {
+                    int bslot = (int)(b - jb_bots);
+                    if (bslot >= 0 && bslot < MAX_CLIENTS && g_edicts[bslot + 1].client &&
+                        g_edicts[bslot + 1].client->pers.team > 0)
+                        t_team = g_edicts[bslot + 1].client->pers.team;
+                }
+                if (t_team == 1 || t_team == 2)
+                {
+                    int trf = (int)jb_team_traffic[jb_heat_team_slot(t_team)][nxt];
+                    if (trf > 0)
                     {
-                        float hmult = 1.0f + heat * heat_scale;
-                        if (hmult > 1.80f) hmult = 1.80f;
-                        cost *= hmult;
+                        float tmult = 1.0f + 0.0625f * (float)trf;
+                        if (tmult > 1.25f) tmult = 1.25f;
+                        cost *= tmult;
                     }
                 }
             }
@@ -13551,14 +14196,14 @@ qboolean JB_NavComputeLookAhead(edict_t *bot_ent, const jb_bot_t *b, vec3_t fall
     if (jb_nav.nodes && b->path_len > 0 && b->path_idx < b->path_len)
         wp_node = b->path[b->path_idx];
 
-    /* 40 Hz Trace Surgery: cache look-ahead (~10 Hz, invalidated immediately on >24u move or path/target change) */
+    /* 40 Hz Trace Surgery: cache look-ahead (~8 Hz, invalidated immediately on >24u move or path/target change) */
     if (g_edicts && bot_ent->client)
     {
         slot = (int)(bot_ent - g_edicts - 1);
         if (slot >= 0 && slot < MAX_CLIENTS)
         {
             const jb_lookahead_cache_t *lc = &jb_lookahead_cache[slot];
-            if (lc->valid && level.time >= lc->time && (level.time - lc->time) < 0.095f &&
+            if (lc->valid && level.time >= lc->time && (level.time - lc->time) < 0.125f &&
                 jb_dist3d(bot_ent->s.origin, lc->origin) <= 24.0f &&
                 lc->path_len == b->path_len && lc->path_idx == b->path_idx &&
                 lc->wp_node == wp_node && lc->has_target == has_target &&
@@ -13603,6 +14248,29 @@ qboolean JB_NavComputeLookAhead(edict_t *bot_ent, const jb_bot_t *b, vec3_t fall
                 continue;
 
             VectorScale(diff, 1.0f / seg_len, seg_dir);
+            /* Fast-path endpoint check: 1 trace skips 2-6 intermediate 60u samples on visible segments! */
+            {
+                float cap_frac = (arc + seg_len > 320.0f && seg_len > 1.0f) ? ((320.0f - arc) / seg_len) : 1.0f;
+                vec3_t end_eye;
+                trace_t end_tr;
+                if (cap_frac < 0.10f) cap_frac = 0.10f;
+                if (cap_frac > 1.0f)  cap_frac = 1.0f;
+                end_eye[0] = prev_pt[0] + diff[0] * cap_frac;
+                end_eye[1] = prev_pt[1] + diff[1] * cap_frac;
+                end_eye[2] = prev_pt[2] + diff[2] * cap_frac + eye_h;
+                end_tr = gi.trace(eye, vec3_origin, vec3_origin, end_eye, bot_ent, MASK_OPAQUE);
+                if (end_tr.fraction >= 0.96f)
+                {
+                    VectorCopy(end_eye, last_vis);
+                    has_vis = true;
+                    arc += seg_len * cap_frac;
+                    VectorCopy(wp, prev_pt);
+                    if (arc >= 320.0f)
+                        break;
+                    continue;
+                }
+            }
+
             nsub = (int)(seg_len / 60.0f) + 1;
             if (nsub < 1) nsub = 1;
             if (nsub > 6) nsub = 6;
@@ -13901,11 +14569,11 @@ static float jb_stair_climb_fraction(edict_t *ent, vec3_t start, vec3_t fwd, flo
     VectorSet(maxs,  15.0f,  15.0f,  34.0f);
     VectorCopy(start, cur);
 
-    for (iter = 0; iter < 10 && climbed < probe_dist - 1.0f; iter++)
+    for (iter = 0; iter < 8 && climbed < probe_dist - 1.0f; iter++)
     {
         float seg = probe_dist - climbed;
         trace_t tr_fwd, tr_dn;
-        if (seg > 12.0f) seg = 12.0f;
+        if (seg > 16.0f) seg = 16.0f;
 
         VectorCopy(cur, up);
         up[2] += 18.0f;
@@ -14007,13 +14675,17 @@ static float jb_probe_dir_full(edict_t *ent, float yaw_deg, float probe_dist, qb
         hit_touch_door = true;
     }
 
-    /* If blocked by a low 48..58u crouch-duct lintel/ceiling, check crouched clearance on forward-cone feelers only! */
+    /* If blocked by a low 48..58u crouch-duct lintel/ceiling, test crouched hull directly (1 trace instead of 2
+     * since tr_body already confirmed standing maxs.z=34 blocked at eff_frac < 0.85!) */
     if (allow_stair && !is_ducked && !hit_touch_door && eff_frac < 0.85f &&
         (tr_body.startsolid || tr_body.plane.normal[2] < 0.45f))
     {
-        float duck_f = 0.0f;
-        if (jb_probe_needs_crouch(ent, yaw_deg, probe_dist, &duck_f) && duck_f > eff_frac + 0.14f)
-            eff_frac = duck_f;
+        vec3_t maxs_duck;
+        trace_t tr_duck;
+        VectorSet(maxs_duck, 15.0f, 15.0f, 23.0f);
+        tr_duck = gi.trace(start, mins, maxs_duck, end, ent, MASK_PLAYERSOLID);
+        if (!tr_duck.startsolid && tr_duck.fraction > eff_frac + 0.14f && tr_duck.fraction >= 0.45f)
+            eff_frac = tr_duck.fraction;
     }
 
     /* Only run expensive 20-trace stair/slope simulator on forward-cone feelers (allow_stair) OR
@@ -15510,6 +16182,23 @@ qboolean JB_NavAvoidCrusher(edict_t *bot_ent, jb_bot_t *b, vec3_t wish_dir, floa
     return false;
 }
 
+#if defined(JB_MOD_CRASH) || defined(JB_NAV_UNIT_TEST)
+/* Phase 3A P3-0c: Block optional non-portal JB_EDGE_JUMP crate/ledge hops during live
+ * unobstructed Crash firefights (enemy <= 650u), keeping JB_EDGE_JUMP whenever out of live
+ * LOS (enemy_lost_time > 0) or at enclosed VIP_ESCAPE jump portals (<140u)! */
+static qboolean jb_crash_block_edge_jump(qboolean is_trick_edge, qboolean is_mandatory_portal,
+                                         const edict_t *bot_ent, const jb_bot_t *b)
+{
+    if (is_trick_edge || is_mandatory_portal || !bot_ent || !b)
+        return false;
+    if (b->stuck_stage >= 2 || bot_ent->waterlevel > 0)
+        return false;
+    if (!b->enemy || !b->enemy->inuse || b->enemy_lost_time > 0.0f)
+        return false;
+    return (jb_dist3d(bot_ent->s.origin, b->enemy->s.origin) <= 650.0f) ? true : false;
+}
+#endif
+
 void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qboolean has_target, usercmd_t *ucmd, vec3_t wish_move_out)
 {
     static const float feeler_offsets[9] = { 0.0f, -25.0f, 25.0f, -55.0f, 55.0f, -90.0f, 90.0f, -125.0f, 125.0f };
@@ -16966,10 +17655,18 @@ skip_water_exit_ctrl:
             if (ready_to_launch)
             {
                 /* Explicit graph JB_EDGE_JUMP / JB_EDGE_TRICK launches (e.g. vip_no_mercy +41u helicopter
-                 * door vault & bom_550hope ledges) are ALWAYS exempt from cr_combat_no_jump!
+                 * door vault & bom_550hope ledges) are exempt from cr_combat_no_jump EXCEPT optional
+                 * non-portal JB_EDGE_JUMP crate/ledge hops during live Crash firefights (enemy <= 650u)!
                  * Safety belt for ordinary JB_EDGE_JUMP: never demote or cancel protected JB_EDGE_TRICK! */
                 qboolean skip_stair_jump = false;
-                if (!is_trick_edge)
+#ifdef JB_MOD_CRASH
+                if (jb_crash_block_edge_jump(is_trick_edge, cr_mandatory_portal, bot_ent, b))
+                {
+                    skip_stair_jump = true;
+                    approach_takeoff = false;
+                }
+#endif
+                if (!skip_stair_jump && !is_trick_edge)
                 {
                     if (n_land >= 0 && n_land < jb_nav.num_nodes &&
                         jb_nav.nodes[n_next].type != JB_NODE_AIR &&
@@ -18086,7 +18783,7 @@ skip_water_exit_ctrl:
                     float y = JB_AngleMod(desired_yaw + feeler_offsets[i]);
                     qboolean step_ok = false, haz = false, wdrop = false, fire_haz = false;
                     qboolean is_ledge_f = false, is_crouch_f = false;
-                    float frac = (i == 0) ? frac0 : jb_probe_dir_full(bot_ent, y, 96.0f, (i <= 4) ? &step_ok : NULL, &haz, avoid_w ? &wdrop : NULL, NULL, (i <= 2) ? true : false, true);
+                    float frac = (i == 0) ? frac0 : jb_probe_dir_full(bot_ent, y, 96.0f, (i <= 4) ? &step_ok : NULL, &haz, avoid_w ? &wdrop : NULL, NULL, (i <= 2 && (frac0 < 0.72f || haz0)) ? true : false, true);
                     if (i > 0 && blocked_behind_rail)
                     {
                         vec3_t ha, hf, he;
