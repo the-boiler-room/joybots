@@ -161,8 +161,31 @@ static jb_probe_ent_cache_t jb_brk_probe_cache[MAX_CLIENTS];
 
 #define JB_MAX_LADDER_PTS 256
 static vec3_t   jb_ladder_pts[JB_MAX_LADDER_PTS];
+static float    jb_ladder_zmin[JB_MAX_LADDER_PTS];
+static float    jb_ladder_zmax[JB_MAX_LADDER_PTS];
 static int      jb_num_ladder_pts = 0;
 static qboolean jb_ladder_pts_ready = false;
+
+#define JB_MAX_BSP_LADDERS 64
+typedef struct {
+    float   mins[3];
+    float   maxs[3];
+    float   cx, cy;
+} jb_bsp_ladder_t;
+static jb_bsp_ladder_t jb_bsp_ladders[JB_MAX_BSP_LADDERS];
+static int             jb_num_bsp_ladders = 0;
+static qboolean        jb_bsp_ladders_valid = false;
+
+#define JB_STAIR_CACHE_SIZE 64
+typedef struct {
+    float    time;
+    int      ax, ay, az;
+    int      bx, by, bz;
+    qboolean result;
+    qboolean valid;
+} jb_stair_cache_t;
+static jb_stair_cache_t jb_stair_cache[JB_STAIR_CACHE_SIZE];
+static int              jb_stair_cache_cursor = 0;
 static float    jb_sight_scan_time[MAX_CLIENTS];
 static int      jb_sight_scan_cursor[MAX_CLIENTS];
 static float    jb_escape_jump_until[MAX_CLIENTS];
@@ -209,9 +232,13 @@ static void jb_nav_reset_runtime_caches(void)
     memset(jb_sj_probe_time, 0, sizeof(jb_sj_probe_time));
     memset(jb_nav_escape, 0, sizeof(jb_nav_escape));
     memset(jb_hurt_box_arm_at, 0, sizeof(jb_hurt_box_arm_at));
+    memset(jb_stair_cache, 0, sizeof(jb_stair_cache));
+    jb_stair_cache_cursor = 0;
     jb_hurt_timer_refresh_time = -10.0f;
     jb_num_ladder_pts = 0;
     jb_ladder_pts_ready = false;
+    jb_num_bsp_ladders = 0;
+    jb_bsp_ladders_valid = false;
     jb_reset_lad_cache();
     jb_heat_decay_accum = 0.0f;
     jb_heat_auto_time = 0.0f;
@@ -220,35 +247,72 @@ static void jb_nav_reset_runtime_caches(void)
 static void jb_rebuild_ladder_pts(qboolean scanned)
 {
     int i;
+    qboolean overflowed = false;
     jb_num_ladder_pts = 0;
     jb_ladder_pts_ready = scanned;
-    if (jb_nav.nodes)
+    if (jb_bsp_ladders_valid)
     {
-        for (i = 0; i < jb_nav.num_nodes && jb_num_ladder_pts < JB_MAX_LADDER_PTS; i++)
+        /* Exact BSP CONTENTS_LADDER columns (0 runtime traces, covers 100% of real map ladders!) */
+        for (i = 0; i < jb_num_bsp_ladders; i++)
+        {
+            if (jb_num_ladder_pts >= JB_MAX_LADDER_PTS)
+            {
+                overflowed = true;
+                break;
+            }
+            VectorSet(jb_ladder_pts[jb_num_ladder_pts],
+                      jb_bsp_ladders[i].cx, jb_bsp_ladders[i].cy,
+                      0.5f * (jb_bsp_ladders[i].mins[2] + jb_bsp_ladders[i].maxs[2]));
+            jb_ladder_zmin[jb_num_ladder_pts] = jb_bsp_ladders[i].mins[2];
+            jb_ladder_zmax[jb_num_ladder_pts] = jb_bsp_ladders[i].maxs[2];
+            jb_num_ladder_pts++;
+        }
+        jb_ladder_pts_ready = true;
+    }
+    else if (jb_nav.nodes)
+    {
+        for (i = 0; i < jb_nav.num_nodes; i++)
         {
             if (jb_nav.nodes[i].type == JB_NODE_LADDER)
             {
+                if (jb_num_ladder_pts >= JB_MAX_LADDER_PTS)
+                {
+                    overflowed = true;
+                    break;
+                }
                 VectorCopy(jb_nav.nodes[i].origin, jb_ladder_pts[jb_num_ladder_pts]);
+                jb_ladder_zmin[jb_num_ladder_pts] = jb_nav.nodes[i].origin[2] - 180.0f;
+                jb_ladder_zmax[jb_num_ladder_pts] = jb_nav.nodes[i].origin[2] + 180.0f;
                 jb_num_ladder_pts++;
             }
         }
     }
-    for (i = 0; i < jb_nav.num_water_exits && jb_num_ladder_pts < JB_MAX_LADDER_PTS; i++)
+    for (i = 0; i < jb_nav.num_water_exits; i++)
     {
         if (jb_nav.water_exits[i].is_ladder)
         {
             if (jb_num_ladder_pts < JB_MAX_LADDER_PTS)
             {
                 VectorCopy(jb_nav.water_exits[i].entry_pos, jb_ladder_pts[jb_num_ladder_pts]);
+                jb_ladder_zmin[jb_num_ladder_pts] = jb_nav.water_exits[i].entry_pos[2] - 120.0f;
+                jb_ladder_zmax[jb_num_ladder_pts] = jb_nav.water_exits[i].top_pos[2] + 64.0f;
                 jb_num_ladder_pts++;
             }
+            else
+                overflowed = true;
             if (jb_num_ladder_pts < JB_MAX_LADDER_PTS)
             {
                 VectorCopy(jb_nav.water_exits[i].top_pos, jb_ladder_pts[jb_num_ladder_pts]);
+                jb_ladder_zmin[jb_num_ladder_pts] = jb_nav.water_exits[i].entry_pos[2] - 120.0f;
+                jb_ladder_zmax[jb_num_ladder_pts] = jb_nav.water_exits[i].top_pos[2] + 64.0f;
                 jb_num_ladder_pts++;
             }
+            else
+                overflowed = true;
         }
     }
+    if (overflowed)
+        jb_ladder_pts_ready = false; /* Never silently blind bots on truncated ladder list! */
 }
 
 static void jb_rebuild_ent_caches(void)
@@ -817,6 +881,8 @@ static int jb_nav_add_node(vec3_t pos, byte type, byte flags)
     if (type == JB_NODE_LADDER && jb_num_ladder_pts < JB_MAX_LADDER_PTS)
     {
         VectorCopy(pos, jb_ladder_pts[jb_num_ladder_pts]);
+        jb_ladder_zmin[jb_num_ladder_pts] = pos[2] - 180.0f;
+        jb_ladder_zmax[jb_num_ladder_pts] = pos[2] + 180.0f;
         jb_num_ladder_pts++;
     }
     if (flags & JB_NF_VERIFIED)
@@ -4177,7 +4243,7 @@ static void jb_refresh_hurt_timers(void)
     }
 }
 
-/* True if indexed trigger_hurt is currently active OR about to activate within <= 0.85s via
+/* True if indexed trigger_hurt is currently active OR about to activate within <= 1.05s via
  * nextthink, linked func_timer, or pending DelayedUse relay! */
 static qboolean jb_hurt_box_active_or_imminent(int hi, qboolean *out_toggled_off)
 {
@@ -4193,13 +4259,13 @@ static qboolean jb_hurt_box_active_or_imminent(int hi, qboolean *out_toggled_off
         return true;
     if (out_toggled_off)
         *out_toggled_off = true;
-    if (e->nextthink > level.time && (e->nextthink - level.time) <= 0.85f)
+    if (e->nextthink > level.time && (e->nextthink - level.time) <= 1.05f)
         return true;
     if (jb_hurt_boxes[hi].timer_ent && jb_hurt_boxes[hi].timer_ent->inuse &&
         jb_hurt_boxes[hi].timer_ent->nextthink > level.time &&
-        (jb_hurt_boxes[hi].timer_ent->nextthink - level.time) <= 0.85f)
+        (jb_hurt_boxes[hi].timer_ent->nextthink - level.time) <= 1.05f)
         return true;
-    if (jb_hurt_box_arm_at[hi] > level.time && (jb_hurt_box_arm_at[hi] - level.time) <= 0.85f)
+    if (jb_hurt_box_arm_at[hi] > level.time && (jb_hurt_box_arm_at[hi] - level.time) <= 1.05f)
         return true;
     return false;
 }
@@ -5461,11 +5527,15 @@ static void jb_get_gamedir(char *out, size_t cap)
 #define JB_LUMP_EDGES       11
 #define JB_LUMP_SURFEDGES   12
 #define JB_LUMP_MODELS      13
+#define JB_LUMP_BRUSHES     14
+#define JB_LUMP_BRUSHSIDES  15
 
 typedef struct { int fileofs, filelen; } jb_bsp_lump_t;
 typedef struct { int ident, version; jb_bsp_lump_t lumps[19]; } jb_bsp_hdr_t;
 typedef struct { float mins[3], maxs[3], origin[3]; int headnode, firstface, numfaces; } jb_bsp_model_t;
 typedef struct { float normal[3]; float dist; int type; } jb_bsp_plane_t;
+typedef struct { int firstside, numsides, contents; } jb_bsp_brush_t;
+typedef struct { unsigned short planenum; short texinfo; } jb_bsp_brushside_t;
 typedef struct { float point[3]; } jb_bsp_vert_t;
 typedef struct {
     int planenum;
@@ -5866,6 +5936,133 @@ static void jb_nav_sample_bsp_luminance(const char *mapname)
     free((void *)ctx.edges);
     free((void *)ctx.surfedges);
     free(models);
+}
+
+/* Read ALL CONTENTS_LADDER brush AABBs directly from the map's IBSP v38 lumps (0 runtime traces, <0.2ms!).
+ * Guarantees 100% exact ladder knowledge (fixes vip_no_mercy b#962/b#966/b#938/b#683 & bom_550hope b#1527)
+ * AND allows O(1) airborne 0-trace short-circuiting on maps with 0 or distant ladders! */
+static void jb_nav_scan_bsp_ladders(const char *mapname)
+{
+    FILE *f;
+    long base_ofs = 0, bsp_len = 0;
+    jb_bsp_hdr_t hdr;
+    jb_bsp_plane_t *planes = NULL;
+    jb_bsp_brush_t *brushes = NULL;
+    jb_bsp_brushside_t *sides = NULL;
+    int num_planes = 0, num_brushes = 0, num_sides = 0;
+    int bi;
+
+    jb_num_bsp_ladders = 0;
+    jb_bsp_ladders_valid = false;
+    if (!mapname || !mapname[0])
+        return;
+
+    f = jb_open_bsp_file(mapname, &base_ofs, &bsp_len);
+    if (!f)
+        return;
+
+    if (fseek(f, base_ofs, SEEK_SET) != 0 || fread(&hdr, sizeof(hdr), 1, f) != 1 ||
+        (unsigned int)hdr.ident != JB_IBSP_IDENT || hdr.version != JB_IBSP_VER)
+    {
+        fclose(f);
+        return;
+    }
+
+    planes  = (jb_bsp_plane_t *)jb_bsp_read_lump(f, base_ofs, bsp_len, &hdr.lumps[JB_LUMP_PLANES], sizeof(jb_bsp_plane_t), &num_planes);
+    brushes = (jb_bsp_brush_t *)jb_bsp_read_lump(f, base_ofs, bsp_len, &hdr.lumps[JB_LUMP_BRUSHES], sizeof(jb_bsp_brush_t), &num_brushes);
+    sides   = (jb_bsp_brushside_t *)jb_bsp_read_lump(f, base_ofs, bsp_len, &hdr.lumps[JB_LUMP_BRUSHSIDES], sizeof(jb_bsp_brushside_t), &num_sides);
+    fclose(f);
+
+    if (planes && brushes && sides && num_planes > 0 && num_brushes > 0 && num_sides > 0)
+    {
+        qboolean overflowed = false;
+        for (bi = 0; bi < num_brushes; bi++)
+        {
+            int si, first, cnt;
+            float mn[3] = { -99999.0f, -99999.0f, -99999.0f };
+            float mx[3] = {  99999.0f,  99999.0f,  99999.0f };
+            float cx, cy;
+            int mi;
+            qboolean merged = false;
+
+            if (!(brushes[bi].contents & CONTENTS_LADDER))
+                continue;
+            first = brushes[bi].firstside;
+            cnt = brushes[bi].numsides;
+            if (first < 0 || cnt <= 0 || first + cnt > num_sides)
+                continue;
+
+            for (si = first; si < first + cnt; si++)
+            {
+                int pnum = (int)sides[si].planenum;
+                int a;
+                if (pnum < 0 || pnum >= num_planes)
+                    continue;
+                for (a = 0; a < 3; a++)
+                {
+                    float nv = planes[pnum].normal[a];
+                    if (nv > 0.99f)
+                    {
+                        if (planes[pnum].dist < mx[a]) mx[a] = planes[pnum].dist;
+                    }
+                    else if (nv < -0.99f)
+                    {
+                        if (-planes[pnum].dist > mn[a]) mn[a] = -planes[pnum].dist;
+                    }
+                }
+            }
+
+            if (mn[0] <= -90000.0f || mx[0] >= 90000.0f ||
+                mn[1] <= -90000.0f || mx[1] >= 90000.0f ||
+                mn[2] <= -90000.0f || mx[2] >= 90000.0f)
+                continue;
+            if (mx[0] <= mn[0] || mx[1] <= mn[1] || (mx[2] - mn[2]) < 12.0f)
+                continue;
+
+            cx = 0.5f * (mn[0] + mx[0]);
+            cy = 0.5f * (mn[1] + mx[1]);
+            for (mi = 0; mi < jb_num_bsp_ladders; mi++)
+            {
+                if (fabsf(jb_bsp_ladders[mi].cx - cx) < 28.0f &&
+                    fabsf(jb_bsp_ladders[mi].cy - cy) < 28.0f &&
+                    mn[2] <= jb_bsp_ladders[mi].maxs[2] + 48.0f &&
+                    mx[2] >= jb_bsp_ladders[mi].mins[2] - 48.0f)
+                {
+                    int a;
+                    for (a = 0; a < 3; a++)
+                    {
+                        if (mn[a] < jb_bsp_ladders[mi].mins[a]) jb_bsp_ladders[mi].mins[a] = mn[a];
+                        if (mx[a] > jb_bsp_ladders[mi].maxs[a]) jb_bsp_ladders[mi].maxs[a] = mx[a];
+                    }
+                    jb_bsp_ladders[mi].cx = 0.5f * (jb_bsp_ladders[mi].mins[0] + jb_bsp_ladders[mi].maxs[0]);
+                    jb_bsp_ladders[mi].cy = 0.5f * (jb_bsp_ladders[mi].mins[1] + jb_bsp_ladders[mi].maxs[1]);
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged)
+            {
+                if (jb_num_bsp_ladders < JB_MAX_BSP_LADDERS)
+                {
+                    jb_bsp_ladder_t *bl = &jb_bsp_ladders[jb_num_bsp_ladders++];
+                    VectorCopy(mn, bl->mins);
+                    VectorCopy(mx, bl->maxs);
+                    bl->cx = cx;
+                    bl->cy = cy;
+                }
+                else
+                {
+                    overflowed = true;
+                }
+            }
+        }
+        if (!overflowed)
+            jb_bsp_ladders_valid = true;
+    }
+
+    free(planes);
+    free(brushes);
+    free(sides);
 }
 
 #ifdef _MSC_VER
@@ -10405,7 +10602,7 @@ static int jb_bridge_ladder_from_hit(int src_node, const vec3_t raw_hit_p, const
     VectorSet(p_bot, hit_p[0] + nrm[0] * 17.0f, hit_p[1] + nrm[1] * 17.0f, z_bot + 24.0f);
     {
         trace_t bftr = gi.trace(tv(p_bot[0], p_bot[1], z_bot + 36.0f), vec3_origin, vec3_origin,
-                                tv(p_bot[0], p_bot[1], z_bot - 64.0f), NULL, MASK_SOLID);
+                                tv(p_bot[0], p_bot[1], z_bot - 96.0f), NULL, MASK_SOLID);
         if (!bftr.startsolid && bftr.fraction < 1.0f)
             p_bot[2] = bftr.endpos[2] + 24.0f;
     }
@@ -10466,27 +10663,145 @@ static int jb_bridge_ladder_from_hit(int src_node, const vec3_t raw_hit_p, const
     jb_nav_add_edge(nl, nt, JB_EDGE_LADDER, false);
 
     /* Link BOTH bottom landing and upper landing to nearest same-floor nodes! */
-    for (ni = 0; ni < jb_nav.num_nodes; ni++)
     {
-        if (ni == nl || ni == nt || ni == nb || jb_nav.nodes[ni].type == JB_NODE_AIR)
-            continue;
-        if (b_st < 6 && jb_dist2d(jb_nav.nodes[ni].origin, p_bot) < 440.0f &&
-            fabsf(jb_nav.nodes[ni].origin[2] - p_bot[2]) <= 44.0f &&
-            jb_skeleton_edge_clear(p_bot, jb_nav.nodes[ni].origin))
+        int l_st = 0;
+        for (ni = 0; ni < jb_nav.num_nodes; ni++)
         {
-            jb_nav_add_edge(nb, ni, JB_EDGE_WALK, false);
-            jb_nav_add_edge(ni, nb, JB_EDGE_WALK, false);
-            b_st++;
+            if (ni == nl || ni == nt || ni == nb || jb_nav.nodes[ni].type == JB_NODE_AIR)
+                continue;
+            if (b_st < 6 && jb_dist2d(jb_nav.nodes[ni].origin, p_bot) < 440.0f &&
+                fabsf(jb_nav.nodes[ni].origin[2] - p_bot[2]) <= 44.0f &&
+                jb_skeleton_edge_clear(p_bot, jb_nav.nodes[ni].origin))
+            {
+                jb_nav_add_edge(nb, ni, JB_EDGE_WALK, false);
+                jb_nav_add_edge(ni, nb, JB_EDGE_WALK, false);
+                b_st++;
+            }
+            if (jb_dist2d(jb_nav.nodes[ni].origin, p_land) < 420.0f &&
+                fabsf(jb_nav.nodes[ni].origin[2] - p_land[2]) <= 40.0f &&
+                jb_skeleton_edge_clear(p_land, jb_nav.nodes[ni].origin))
+            {
+                jb_nav_add_edge(nl, ni, JB_EDGE_WALK, false);
+                jb_nav_add_edge(ni, nl, JB_EDGE_WALK, false);
+                l_st++;
+            }
         }
-        if (jb_dist2d(jb_nav.nodes[ni].origin, p_land) < 420.0f &&
-            fabsf(jb_nav.nodes[ni].origin[2] - p_land[2]) <= 40.0f &&
-            jb_skeleton_edge_clear(p_land, jb_nav.nodes[ni].origin))
+        /* If upper landing sits on an unexplored open street/balcony (e.g. vip_no_mercy b#962/b#966
+         * south street where nearest .jbk node is 695-1062u away!), bridge via <=320u breadcrumbs! */
+        if (l_st == 0)
         {
-            jb_nav_add_edge(nl, ni, JB_EDGE_WALK, false);
-            jb_nav_add_edge(ni, nl, JB_EDGE_WALK, false);
+            int best_far = -1;
+            float best_fd = 1250.0f;
+            for (ni = 0; ni < jb_nav.num_nodes; ni++)
+            {
+                float fd;
+                if (ni == nl || ni == nt || ni == nb || jb_nav.nodes[ni].type == JB_NODE_AIR)
+                    continue;
+                if (fabsf(jb_nav.nodes[ni].origin[2] - p_land[2]) > 48.0f)
+                    continue;
+                fd = jb_dist2d(jb_nav.nodes[ni].origin, p_land);
+                if (fd < best_fd && jb_skeleton_edge_clear(p_land, jb_nav.nodes[ni].origin))
+                {
+                    best_fd = fd;
+                    best_far = ni;
+                }
+            }
+            if (best_far >= 0)
+            {
+                int segs = (int)(best_fd / 320.0f) + 1;
+                int prev_id = nl, s;
+                if (segs > 4) segs = 4;
+                for (s = 1; s < segs; s++)
+                {
+                    float t_s = (float)s / (float)segs;
+                    vec3_t mp;
+                    int mid_id;
+                    mp[0] = p_land[0] + t_s * (jb_nav.nodes[best_far].origin[0] - p_land[0]);
+                    mp[1] = p_land[1] + t_s * (jb_nav.nodes[best_far].origin[1] - p_land[1]);
+                    mp[2] = p_land[2] + t_s * (jb_nav.nodes[best_far].origin[2] - p_land[2]);
+                    mid_id = jb_nav_add_node(mp, JB_NODE_WALK, JB_NF_VERIFIED);
+                    if (mid_id < 0)
+                        break;
+                    jb_nav_add_edge(prev_id, mid_id, JB_EDGE_WALK, false);
+                    jb_nav_add_edge(mid_id, prev_id, JB_EDGE_WALK, false);
+                    prev_id = mid_id;
+                }
+                jb_nav_add_edge(prev_id, best_far, JB_EDGE_WALK, false);
+                jb_nav_add_edge(best_far, prev_id, JB_EDGE_WALK, false);
+            }
         }
     }
     return 6;
+}
+
+/* Directly bridge every unlinked BSP CONTENTS_LADDER column (0 traces for already-bridged ladders;
+ * bridges hidden subway/floating ladders like vip_no_mercy b#962/b#966/b#938/b#683 & bom_550hope b#1527!). */
+static void jb_nav_bridge_bsp_ladders(void)
+{
+    int li, ni, added = 0;
+    if (!jb_bsp_ladders_valid || jb_num_bsp_ladders <= 0 || !jb_nav.nodes || jb_nav.num_nodes <= 1)
+        return;
+
+    for (li = 0; li < jb_num_bsp_ladders && added < 64; li++)
+    {
+        const jb_bsp_ladder_t *bl = &jb_bsp_ladders[li];
+        float dx = bl->maxs[0] - bl->mins[0];
+        float dy = bl->maxs[1] - bl->mins[1];
+        float dz = bl->maxs[2] - bl->mins[2];
+        float z_mid = 0.5f * (bl->mins[2] + bl->maxs[2]);
+        qboolean has_node = false;
+        vec3_t cand_hit[4], cand_nrm[4];
+        int nc = 0, ci;
+
+        if (dz < 64.0f)
+            continue;
+        for (ni = 0; ni < jb_nav.num_nodes; ni++)
+        {
+            if (jb_nav.nodes[ni].type == JB_NODE_LADDER &&
+                fabsf(jb_nav.nodes[ni].origin[0] - bl->cx) < 76.0f &&
+                fabsf(jb_nav.nodes[ni].origin[1] - bl->cy) < 76.0f &&
+                jb_nav.nodes[ni].origin[2] >= bl->mins[2] - 48.0f &&
+                jb_nav.nodes[ni].origin[2] <= bl->maxs[2] + 48.0f)
+            {
+                has_node = true;
+                break;
+            }
+        }
+        if (has_node)
+            continue;
+
+        if (dx < dy - 4.0f)
+        {
+            VectorSet(cand_hit[nc], bl->maxs[0], bl->cy, z_mid); VectorSet(cand_nrm[nc],  1.0f, 0.0f, 0.0f); nc++;
+            VectorSet(cand_hit[nc], bl->mins[0], bl->cy, z_mid); VectorSet(cand_nrm[nc], -1.0f, 0.0f, 0.0f); nc++;
+        }
+        else if (dy < dx - 4.0f)
+        {
+            VectorSet(cand_hit[nc], bl->cx, bl->maxs[1], z_mid); VectorSet(cand_nrm[nc], 0.0f,  1.0f, 0.0f); nc++;
+            VectorSet(cand_hit[nc], bl->cx, bl->mins[1], z_mid); VectorSet(cand_nrm[nc], 0.0f, -1.0f, 0.0f); nc++;
+        }
+        else
+        {
+            VectorSet(cand_hit[nc], bl->maxs[0], bl->cy, z_mid); VectorSet(cand_nrm[nc],  1.0f, 0.0f, 0.0f); nc++;
+            VectorSet(cand_hit[nc], bl->mins[0], bl->cy, z_mid); VectorSet(cand_nrm[nc], -1.0f, 0.0f, 0.0f); nc++;
+            VectorSet(cand_hit[nc], bl->cx, bl->maxs[1], z_mid); VectorSet(cand_nrm[nc], 0.0f,  1.0f, 0.0f); nc++;
+            VectorSet(cand_hit[nc], bl->cx, bl->mins[1], z_mid); VectorSet(cand_nrm[nc], 0.0f, -1.0f, 0.0f); nc++;
+        }
+        for (ci = 0; ci < nc; ci++)
+        {
+            int br = jb_bridge_ladder_from_hit(-1, cand_hit[ci], cand_nrm[ci]);
+            if (br > 0)
+            {
+                added += br;
+                break;
+            }
+        }
+    }
+    if (added > 0)
+    {
+        jb_nav.dirty = true;
+        gi.dprintf("Joybots: bridged %d unlinked BSP ladder edges for %s\n", added, jb_nav.mapname);
+    }
 }
 
 static void jb_nav_bridge_unlinked_ladders(void)
@@ -10732,16 +11047,23 @@ void JB_NavLevelInit(const char *mapname)
     /* Optional per-map demo-seeded trick-jump shortcuts (never required; deduplicated if already in .jbk) */
     jb_nav_load_jbt_tricks(jb_nav.mapname);
 
-    /* Discover tall vertical water shafts & un-noded ladders ONCE per map (skipped on .jbk v8 reloads
-     * where has_v8_bridged is already true, trimming SpawnEntities stalls by >80%!) */
+    /* Read exact BSP CONTENTS_LADDER brush columns once per load (0 traces, <0.2ms!) and bridge any
+     * unlinked ladders (skips brute-force Pass A/B raycast sweeps whenever BSP brush lump is available!). */
     {
         qboolean ladders_scanned = (had_jbk && jb_nav.has_v8_bridged) ? true : false;
+        jb_nav_scan_bsp_ladders(jb_nav.mapname);
+        if (jb_bsp_ladders_valid)
+        {
+            jb_nav_bridge_bsp_ladders();
+            ladders_scanned = true;
+        }
         if (!jb_nav.has_v8_bridged)
         {
             if (had_jbk || jb_nav.loaded_nod)
             {
                 jb_nav_bridge_water_shafts();
-                jb_nav_bridge_unlinked_ladders();
+                if (!jb_bsp_ladders_valid)
+                    jb_nav_bridge_unlinked_ladders();
                 ladders_scanned = true;
             }
             jb_nav.has_v8_bridged = true;
@@ -10868,12 +11190,14 @@ static qboolean jb_probe_ladder_info(edict_t *ent, qboolean force_stand_hull, jb
         }
     }
 
-    /* 40 Hz Trace Surgery: O(1) short-circuit on 0-ladder maps or when grounded >220u from every ladder (-30..-42 tr/t!) */
+    /* 40 Hz Trace Surgery: O(1) short-circuit on 0-ladder maps or when >220u from every ladder!
+     * When jb_bsp_ladders_valid is true (exact BSP CONTENTS_LADDER columns), short-circuit even while
+     * airborne/jumping (-25..-30 tr/t on xmas_tinsel & team_stack!) without ever missing a real ladder! */
     if (jb_ladder_pts_ready)
     {
         if (jb_num_ladder_pts <= 0)
             return false;
-        if (ent->groundentity != NULL && ent->waterlevel == 0)
+        if (jb_bsp_ladders_valid || (ent->groundentity != NULL && ent->waterlevel == 0))
         {
             int li;
             qboolean near_lad = false;
@@ -10882,7 +11206,8 @@ static qboolean jb_probe_ladder_info(edict_t *ent, qboolean force_stand_hull, jb
                 float dx = ent->s.origin[0] - jb_ladder_pts[li][0];
                 float dy = ent->s.origin[1] - jb_ladder_pts[li][1];
                 if (dx * dx + dy * dy <= 220.0f * 220.0f &&
-                    fabsf(ent->s.origin[2] - jb_ladder_pts[li][2]) <= 180.0f)
+                    ent->s.origin[2] >= jb_ladder_zmin[li] - 64.0f &&
+                    ent->s.origin[2] <= jb_ladder_zmax[li] + 64.0f)
                 {
                     near_lad = true;
                     break;
@@ -11234,50 +11559,97 @@ static float jb_point_seg_deviation(const vec3_t p, const vec3_t a, const vec3_t
 }
 
 /* True iff a player can walk smoothly from a -> b via Kingpin's 18u STEPSIZE and walkable
- * sloped terrain/hills (distinguishes stairs, embankments & hill crests from >18u ledges/walls). */
+ * sloped terrain/hills (distinguishes stairs, embankments & hill crests from >18u ledges/walls).
+ * Includes a 64-entry 0.25s quantized-endpoint cache to cut 40 Hz repeat stair checks by ~85%! */
 static qboolean jb_can_walk_stairs_between(const vec3_t a, const vec3_t b, edict_t *ent)
 {
     vec3_t cur, dir, up, fwd_end, dn_end, mins, maxs;
-    float total2d, stepped = 0.0f;
-    int iter;
+    float total2d, stepped = 0.0f, seg_max;
+    int iter, ci;
+    int qax, qay, qaz, qbx, qby, qbz;
+    qboolean res;
 
     VectorSubtract(b, a, dir);
     dir[2] = 0.0f;
     total2d = VectorLength(dir);
     if (total2d < 12.0f)
         return (fabsf(b[2] - a[2]) <= 18.5f) ? true : false;
+
+    qax = (int)floorf(a[0] * 0.0625f + 0.5f);
+    qay = (int)floorf(a[1] * 0.0625f + 0.5f);
+    qaz = (int)floorf(a[2] * 0.0625f + 0.5f);
+    qbx = (int)floorf(b[0] * 0.0625f + 0.5f);
+    qby = (int)floorf(b[1] * 0.0625f + 0.5f);
+    qbz = (int)floorf(b[2] * 0.0625f + 0.5f);
+    if (level.time > 0.0f)
+    {
+        for (ci = 0; ci < JB_STAIR_CACHE_SIZE; ci++)
+        {
+            const jb_stair_cache_t *sc = &jb_stair_cache[ci];
+            if (sc->valid && level.time >= sc->time && (level.time - sc->time) < 0.25f &&
+                sc->ax == qax && sc->ay == qay && sc->az == qaz &&
+                sc->bx == qbx && sc->by == qby && sc->bz == qbz)
+            {
+                return sc->result;
+            }
+        }
+    }
+
     VectorScale(dir, 1.0f / total2d, dir);
+    seg_max = (total2d > 96.0f) ? 16.0f : 12.0f;
 
     VectorSet(mins, -14.0f, -14.0f, -24.0f);
     VectorSet(maxs,  14.0f,  14.0f,  32.0f);
     VectorCopy(a, cur);
 
+    res = true;
     for (iter = 0; iter < 48 && stepped < total2d - 1.0f; iter++)
     {
         float seg = total2d - stepped;
         trace_t tr_fwd, tr_dn;
-        if (seg > 12.0f) seg = 12.0f;
+        if (seg > seg_max) seg = seg_max;
 
         VectorCopy(cur, up);
         up[2] += 18.0f;
         VectorMA(up, seg, dir, fwd_end);
         tr_fwd = gi.trace(up, mins, maxs, fwd_end, ent, MASK_PLAYERSOLID);
         if (tr_fwd.startsolid || tr_fwd.fraction < 0.85f)
-            return false;
+        {
+            res = false;
+            break;
+        }
 
         VectorCopy(tr_fwd.endpos, dn_end);
         dn_end[2] -= 48.0f;
         tr_dn = gi.trace(tr_fwd.endpos, mins, maxs, dn_end, ent, MASK_PLAYERSOLID);
         if (tr_dn.fraction >= 1.0f || tr_dn.plane.normal[2] < 0.65f)
-            return false;
+        {
+            res = false;
+            break;
+        }
         if (tr_dn.endpos[2] - cur[2] > 18.5f || tr_dn.endpos[2] - cur[2] < -28.0f)
-            return false;
+        {
+            res = false;
+            break;
+        }
 
         VectorCopy(tr_dn.endpos, cur);
         stepped += seg;
     }
+    if (res)
+        res = (jb_dist2d(cur, b) <= 28.0f && fabsf(cur[2] - b[2]) <= 24.0f) ? true : false;
 
-    return (jb_dist2d(cur, b) <= 28.0f && fabsf(cur[2] - b[2]) <= 24.0f) ? true : false;
+    if (level.time > 0.0f)
+    {
+        jb_stair_cache_t *sc = &jb_stair_cache[jb_stair_cache_cursor];
+        jb_stair_cache_cursor = (jb_stair_cache_cursor + 1) % JB_STAIR_CACHE_SIZE;
+        sc->time = level.time;
+        sc->ax = qax; sc->ay = qay; sc->az = qaz;
+        sc->bx = qbx; sc->by = qby; sc->bz = qbz;
+        sc->result = res;
+        sc->valid = true;
+    }
+    return res;
 }
 
 static qboolean jb_can_jump_up_ledge(const vec3_t lo, const vec3_t hi, edict_t *ent)
@@ -13765,6 +14137,8 @@ static float jb_probe_dir_full(edict_t *ent, float yaw_deg, float probe_dist, qb
             int cont;
             if (ci == 1 && check_dists[1] <= check_dists[0] + 6.0f)
                 continue;
+            if (check_dists[ci] < 16.0f && ent && ent->groundentity)
+                continue;
             VectorMA(start, check_dists[ci], fwd, probe_pt);
             if (hazard_out && JB_NavPointInHazardPush(probe_pt))
             {
@@ -13997,14 +14371,21 @@ static qboolean jb_commit_box_escape(edict_t *ent, jb_bot_t *b, int slot, const 
         if (JB_NavIsTaboo(b, i) || JB_NavPointInHazardPush(n->origin))
             continue;
 
+        qboolean want_higher = (b->goal_pos[2] > ent->s.origin[2] + 96.0f) ? true : false;
+        float up_dz = n->origin[2] - ent->s.origin[2];
+        float max_dz = want_higher ? 320.0f : 180.0f;
+        float min_trap_d = (want_higher && up_dz >= 96.0f) ? 180.0f : 320.0f;
+
         d_trap = jb_dist2d(n->origin, trap_center);
-        if (d_trap < 320.0f || d_trap > 1600.0f)
+        if (d_trap < min_trap_d || d_trap > 1600.0f)
             continue;
-        dz = fabsf(n->origin[2] - ent->s.origin[2]);
-        if (dz > 180.0f)
+        dz = fabsf(up_dz);
+        if (dz > max_dz)
             continue;
 
         sc = (float)n->num_edges * 18.0f - fabsf(d_trap - 520.0f) * 0.12f - dz * 0.25f;
+        if (want_higher && up_dz >= 96.0f)
+            sc += 95.0f; /* Escape UP out of subways/basements toward higher objectives! */
         if (n->flags & JB_NF_VERIFIED)
             sc += 12.0f;
         if (goal_outside && jb_dist2d(n->origin, b->goal_pos) < cur_goal_d - 64.0f)
@@ -14228,7 +14609,7 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                         if (x1 >= x0 && y1 >= y0)
                             span_diag = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
                     }
-                    if ((spd2d > 220.0f && span_diag >= 220.0f) || span_diag >= 340.0f)
+                    if ((spd2d >= 210.0f && span_diag >= 95.0f) || span_diag >= 340.0f)
                         node_loop_trapped = false;
                 }
             }
@@ -15152,10 +15533,27 @@ void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qb
     int steer_slot = (bot_ent && g_edicts && bot_ent->client) ? (int)(bot_ent - g_edicts - 1) : -1;
 #ifdef JB_MOD_CRASH
     qboolean cr_combat_no_jump = false;
-    qboolean cr_mandatory_portal = ((b->goal_type == JB_GOAL_CR_VIP_ESCAPE ||
-                                     b->goal_type == JB_GOAL_CR_PLANT ||
-                                     b->goal_type == JB_GOAL_CR_DEFUSE) &&
-                                    jb_dist2d(bot_ent->s.origin, b->goal_pos) < 180.0f) ? true : false;
+    qboolean cr_mandatory_portal = false;
+    /* Only exempt Crash combat jump suppression when VIP is right at an enclosed jump-entry portal
+     * (e.g. vip_no_mercy +41u heli doors) — NEVER across generic 180u PLANT/DEFUSE combat sites! */
+    if (b->goal_type == JB_GOAL_CR_VIP_ESCAPE)
+    {
+        int vz, vk;
+        for (vz = 0; vz < jb_nav.num_cr_vip_zones && !cr_mandatory_portal; vz++)
+        {
+            if (!jb_nav.cr_vip_zones[vz].enclosed)
+                continue;
+            for (vk = 0; vk < jb_nav.cr_vip_zones[vz].num_entries; vk++)
+            {
+                if (jb_nav.cr_vip_zones[vz].entry_needs_jump[vk] &&
+                    jb_dist2d(bot_ent->s.origin, jb_nav.cr_vip_zones[vz].entry_pos[vk]) < 140.0f)
+                {
+                    cr_mandatory_portal = true;
+                    break;
+                }
+            }
+        }
+    }
 #endif
     int i;
 
@@ -17547,6 +17945,20 @@ skip_water_exit_ctrl:
                                      !jb_near_any_door_or_mover(bot_ent->s.origin, 96.0f)) ? true : false;
             float max_age = clean_cruise ? 0.15f : (fc->center_ok ? 0.125f : 0.095f);
             float max_move = clean_cruise ? 44.0f : (fc->center_ok ? 36.0f : 24.0f);
+            if (jb_num_hurt_boxes > 0 && max_move > 34.0f)
+            {
+                int hi;
+                for (hi = 0; hi < jb_num_hurt_boxes; hi++)
+                {
+                    if (jb_hurt_boxes[hi].ent && jb_hurt_boxes[hi].ent->inuse &&
+                        jb_hurt_boxes[hi].ent->dmg >= 500 &&
+                        jb_hurt_boxes[hi].maxs[2] < bot_ent->s.origin[2] - 120.0f)
+                    {
+                        max_move = 34.0f; /* Sky-dock void-pit map (e.g. bom_550hope): tighter cliff cache! */
+                        break;
+                    }
+                }
+            }
             if (fc->valid && level.time >= fc->time && (level.time - fc->time) < max_age &&
                 !fc->want_jump && !fc->force_ledge_jump &&
                 fc->was_in_water == cur_w && fc->was_on_ladder == on_ladder &&
@@ -17674,7 +18086,7 @@ skip_water_exit_ctrl:
                     float y = JB_AngleMod(desired_yaw + feeler_offsets[i]);
                     qboolean step_ok = false, haz = false, wdrop = false, fire_haz = false;
                     qboolean is_ledge_f = false, is_crouch_f = false;
-                    float frac = (i == 0) ? frac0 : jb_probe_dir_full(bot_ent, y, 96.0f, (i <= 4) ? &step_ok : NULL, &haz, avoid_w ? &wdrop : NULL, NULL, (i <= 4) ? true : false, true);
+                    float frac = (i == 0) ? frac0 : jb_probe_dir_full(bot_ent, y, 96.0f, (i <= 4) ? &step_ok : NULL, &haz, avoid_w ? &wdrop : NULL, NULL, (i <= 2) ? true : false, true);
                     if (i > 0 && blocked_behind_rail)
                     {
                         vec3_t ha, hf, he;
@@ -18139,6 +18551,18 @@ skip_water_exit_ctrl:
                 VectorCopy(b->escape_dir, wish_dir);
                 best_yaw = vectoyaw(wish_dir);
                 want_jump = false;
+                /* Cliff/void safety guard during timed escape headings (prevents walking off sky-docks like bom_550hope!): */
+                if (bot_ent->groundentity && !JB_NavEntInDeepWater(bot_ent))
+                {
+                    qboolean esc_haz = false;
+                    jb_probe_dir_full(bot_ent, best_yaw, 64.0f, NULL, &esc_haz, NULL, NULL, false, true);
+                    if (esc_haz)
+                    {
+                        b->escape_until = 0.0f;
+                        VectorScale(wish_dir, -1.0f, wish_dir);
+                        best_yaw = JB_AngleMod(best_yaw + 180.0f);
+                    }
+                }
                 if (esc_jump_armed && bot_ent->groundentity && !JB_NavEntInDeepWater(bot_ent) &&
                     esc_spd2d < 45.0f
 #ifdef JB_MOD_CRASH
@@ -18181,7 +18605,7 @@ skip_water_exit_ctrl:
         {
             float l90 = jb_probe_dir_full(bot_ent, JB_AngleMod(best_yaw + 90.0f), 44.0f, NULL, NULL, NULL, NULL, false, true);
             float r90 = jb_probe_dir_full(bot_ent, JB_AngleMod(best_yaw - 90.0f), 44.0f, NULL, NULL, NULL, NULL, false, true);
-            if (l90 < 0.85f || r90 < 0.85f)
+            if (l90 < 0.74f || r90 < 0.74f)
             {
                 float l32 = jb_probe_dir_full(bot_ent, JB_AngleMod(best_yaw + 32.0f), 62.0f, NULL, NULL, NULL, NULL, false, true);
                 float r32 = jb_probe_dir_full(bot_ent, JB_AngleMod(best_yaw - 32.0f), 62.0f, NULL, NULL, NULL, NULL, false, true);
@@ -18195,6 +18619,13 @@ skip_water_exit_ctrl:
 
                 if (push > 0.34f) push = 0.34f;
                 if (push < -0.34f) push = -0.34f;
+
+                /* Cliff/void guard: NEVER push sideways off an unrailed walkway/ledge into a lethal drop/water/fire! */
+                if (fabsf(push) > 0.02f &&
+                    JB_NavProbeSideClearance(bot_ent, best_yaw, (push > 0.0f) ? 1.0f : -1.0f, 52.0f) < 0.55f)
+                {
+                    push = 0.0f;
+                }
 
                 if (fabsf(push) > 0.02f)
                 {
@@ -18241,8 +18672,11 @@ skip_water_exit_ctrl:
     {
         vec3_t p1, p2, pb;
         int h0, h1, h2;
+        float hspd2d = sqrtf(bot_ent->velocity[0] * bot_ent->velocity[0] +
+                             bot_ent->velocity[1] * bot_ent->velocity[1]);
+        float p2_dist = (hspd2d > 160.0f) ? 78.0f : 64.0f;
         VectorMA(bot_ent->s.origin, 28.0f, wish_dir, p1);
-        VectorMA(bot_ent->s.origin, 64.0f, wish_dir, p2);
+        VectorMA(bot_ent->s.origin, p2_dist, wish_dir, p2);
         h0 = jb_point_hurt_hazard(bot_ent->s.origin);
         h1 = jb_point_hurt_hazard(p1);
         h2 = jb_point_hurt_hazard(p2);

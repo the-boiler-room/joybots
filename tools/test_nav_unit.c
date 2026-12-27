@@ -4705,8 +4705,186 @@ int main(void)
         printf("  53 Phase 2E-nav (asym crouch 0.12/0.32s, 10Hz -80vz hover-stall, sprint BOX_TRAP, DelayedUse laser): OK!\n");
     }
 
+    /* =====================================================================
+     * TEST 54: Phase 2F-nav — BSP Ladder Airborne O(1) Skip, Void-Cliff Guards,
+     *          Sprint NODE_LOOP Fix, Stair-Walk Cache & 1.05s Laser Lead
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 54: Phase 2F-nav BSP Ladders, Cliff Guards, Sprint NODE_LOOP, Stair Cache & 1.05s Laser ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *hurt_e = &mock_edicts[17];
+        edict_t *delay_e = &mock_edicts[18];
+        jb_bot_t b2f;
+        usercmd_t ucmd;
+        vec3_t wm;
+        int tick, li, n_a, n_b, n_sub, n_street;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&b2f, 0, sizeof(b2f));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 24;
+        mock_num_boxes = 0;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 0.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->mins, -16, -16, -24); VectorSet(bot_e->maxs, 16, 16, 48);
+        b2f.active = true; b2f.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&b2f);
+
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2f_map.jbk");
+        JB_NavLevelInit("unit_p2f_map");
+
+        /* 54A: 40 BSP ladder columns -> zero truncation & airborne O(1) 0-trace skip when >220u away! */
+        jb_nav_reset_runtime_caches();
+        jb_num_bsp_ladders = 40;
+        for (li = 0; li < 40; li++)
+        {
+            float cx = 1000.0f + (float)li * 120.0f;
+            VectorSet(jb_bsp_ladders[li].mins, cx - 4.0f, -22.0f, -688.0f);
+            VectorSet(jb_bsp_ladders[li].maxs, cx + 4.0f,  22.0f, -512.0f);
+            jb_bsp_ladders[li].cx = cx;
+            jb_bsp_ladders[li].cy = 0.0f;
+        }
+        jb_bsp_ladders_valid = true;
+        jb_rebuild_ladder_pts(true);
+        assert(jb_num_ladder_pts == 40 && jb_ladder_pts_ready == true);
+
+        bot_e->groundentity = NULL; /* Airborne strafe-jump hop far from all 40 ladders! */
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, -680.0f);
+        mock_trace_override = t43_trace;
+        g_t43_mode = 0;
+        g_t43_trace_count = 0;
+        level.time = 950.0f;
+        assert(!jb_probe_ladder_info(bot_e, false, NULL));
+        assert(g_t43_trace_count == 0); /* 0 traces even while airborne! */
+        mock_trace_override = NULL;
+        bot_e->groundentity = &g_t40_world_ent;
+
+        /* 54B: Escape-heading cliff abort (prevents walking off bom_550hope sky-docks during escape_until!) */
+        jb_nav_reset_runtime_caches();
+        mock_num_boxes = 1;
+        /* Elevated sky-dock deck at z=+600 ONLY for x in [-400..20] (600u lethal void drop for x > 20!) */
+        VectorSet(mock_boxes[0].mn, -400.0f, -200.0f, 560.0f);
+        VectorSet(mock_boxes[0].mx,   20.0f,  200.0f, 600.0f);
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, 624.0f);
+        VectorSet(bot_e->velocity, 0.0f, 0.0f, 0.0f);
+        VectorSet(b2f.cur_angles, 0.0f, 0.0f, 0.0f);
+        VectorSet(b2f.escape_dir, 1.0f, 0.0f, 0.0f); /* Aimed straight east off the 600u cliff at x=20! */
+        level.time = 960.0f;
+        VectorCopy(bot_e->s.origin, b2f.stuck_ref_pos);
+        b2f.stuck_ref_time = level.time;
+        b2f.stuck_accum = 0.0f;
+        b2f.stuck_stage = 0;
+        b2f.escape_until = level.time + 1.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2f, 0.10f, tv(200.0f, 0.0f, 624.0f), true, &ucmd, wm);
+        assert(wm[0] < -0.25f);            /* Turned away from the void cliff (never walks +X off edge)! */
+        assert(b2f.escape_dir[0] < -0.25f);
+
+        /* Corridor centering cliff guard: close left wall at y=+24, 600u void drop on right at y<-20! */
+        mock_num_boxes = 2;
+        VectorSet(mock_boxes[0].mn, -200.0f, -20.0f, 560.0f);
+        VectorSet(mock_boxes[0].mx,  400.0f, 200.0f, 600.0f); /* Deck ends at y=-20 (600u void for y<-20!) */
+        VectorSet(mock_boxes[1].mn, -200.0f,  24.0f, 600.0f);
+        VectorSet(mock_boxes[1].mx,  400.0f,  64.0f, 728.0f); /* Wall on left (+Y) at y=24 */
+        VectorSet(bot_e->s.origin, 0.0f, 0.0f, 624.0f);
+        VectorSet(b2f.cur_angles, 0.0f, 0.0f, 0.0f);
+        b2f.escape_until = 0.0f;
+        level.time = 965.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        JB_NavSteer(bot_e, &b2f, 0.10f, tv(300.0f, 0.0f, 624.0f), true, &ucmd, wm);
+        assert(wm[1] >= -0.05f); /* Corridor centering did NOT push bot right (-Y) off the void cliff! */
+        mock_num_boxes = 0;
+
+        /* 54C: Sprint NODE_LOOP (290 u/s, span_diag=140u >= 95u) -> 0 false stuck; stationary -> caught! */
+        n_a = jb_nav_add_node(tv(0.0f, 0.0f, 24.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_b = jb_nav_add_node(tv(140.0f, 0.0f, 24.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        memset(&b2f, 0, sizeof(b2f));
+        b2f.active = true; b2f.profile.move_pace = 1.0f;
+        b2f.goal_type = JB_GOAL_EXPLORE;
+        VectorSet(b2f.goal_pos, 1000.0f, 0.0f, 24.0f);
+        VectorSet(bot_e->velocity, 290.0f, 0.0f, 0.0f);
+        level.time = 970.0f;
+        JB_NavResetBoxTrap(&b2f, tv(0.0f, 0.0f, 24.0f));
+        b2f.stuck_ref_time = level.time;
+        for (tick = 0; tick < 8; tick++)
+        {
+            level.time += 0.40f;
+            b2f.cur_node = (tick & 1) ? n_b : n_a;
+            VectorSet(bot_e->s.origin, (tick & 1) ? 140.0f : 0.0f, 0.0f, 24.0f);
+            jb_update_stuck_ex(bot_e, &b2f, 0.025f, true, false, 0.0f, 320.0f);
+        }
+        assert(b2f.stuck_seconds == 0.0f && b2f.total_stuck_recoveries == 0);
+
+        /* Stationary/slow (spd2d=0, span_diag=140u) still catches genuine NODE_LOOP! */
+        VectorSet(bot_e->velocity, 0.0f, 0.0f, 0.0f);
+        JB_NavResetBoxTrap(&b2f, tv(0.0f, 0.0f, 24.0f));
+        b2f.stuck_ref_time = level.time;
+        for (tick = 0; tick < 8; tick++)
+        {
+            level.time += 0.40f;
+            b2f.cur_node = (tick & 1) ? n_b : n_a;
+            VectorSet(bot_e->s.origin, (tick & 1) ? 140.0f : 0.0f, 0.0f, 24.0f);
+            jb_update_stuck_ex(bot_e, &b2f, 0.025f, true, false, 0.0f, 320.0f);
+        }
+        assert(b2f.total_stuck_recoveries >= 1);
+
+        /* 54D: jb_can_walk_stairs_between 0.25s quantized LRU cache hit (0 extra traces!) */
+        jb_nav_reset_runtime_caches();
+        mock_trace_override = t43_trace;
+        g_t43_mode = 0;
+        level.time = 980.0f;
+        g_t43_trace_count = 0;
+        (void)jb_can_walk_stairs_between(tv(0.0f, 0.0f, 24.0f), tv(120.0f, 0.0f, 56.0f), bot_e);
+        assert(g_t43_trace_count > 0);
+        level.time = 980.10f; /* Within 0.25s TTL -> exact cache hit = 0 traces! */
+        g_t43_trace_count = 0;
+        (void)jb_can_walk_stairs_between(tv(2.0f, 1.0f, 24.0f), tv(121.0f, -1.0f, 56.0f), bot_e);
+        assert(g_t43_trace_count == 0);
+        level.time = 980.35f; /* Past 0.25s TTL -> refreshes cleanly! */
+        g_t43_trace_count = 0;
+        (void)jb_can_walk_stairs_between(tv(2.0f, 1.0f, 24.0f), tv(121.0f, -1.0f, 56.0f), bot_e);
+        assert(g_t43_trace_count > 0);
+        mock_trace_override = NULL;
+
+        /* 54E: 1.05s DelayedUse laser lead (+0.95s triggers hazard 2, +1.25s clear) & upward-Z box escape (+192u) */
+        hurt_e->inuse = true; hurt_e->classname = "trigger_hurt"; hurt_e->solid = SOLID_NOT;
+        hurt_e->targetname = "laser_p2f"; hurt_e->dmg = 45;
+        VectorSet(hurt_e->absmin, 200, -80, 16); VectorSet(hurt_e->absmax, 240, 80, 58);
+        delay_e->inuse = true; delay_e->classname = "DelayedUse"; delay_e->target = "laser_p2f";
+        level.time = 990.0f;
+        delay_e->nextthink = level.time + 0.95f;
+        JB_NavLinkLiveItems();
+        jb_hurt_timer_refresh_time = -10.0f;
+        assert(jb_point_hurt_hazard(tv(220.0f, 0.0f, 24.0f)) == 2);
+        delay_e->nextthink = level.time + 1.25f;
+        jb_hurt_timer_refresh_time = -10.0f;
+        assert(jb_point_hurt_hazard(tv(220.0f, 0.0f, 24.0f)) == 0);
+
+        n_sub = jb_nav_add_node(tv(300.0f, 920.0f, -680.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        n_street = jb_nav_add_node(tv(300.0f, 700.0f, -488.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        {
+            int n_st2 = jb_nav_add_node(tv(300.0f, 500.0f, -488.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+            jb_nav_add_edge(n_sub, n_street, JB_EDGE_LADDER, false);
+            jb_nav_add_edge(n_street, n_sub, JB_EDGE_LADDER, false);
+            jb_nav_add_edge(n_street, n_st2, JB_EDGE_WALK, false);
+            jb_nav_add_edge(n_st2, n_street, JB_EDGE_WALK, false);
+        }
+        memset(&b2f, 0, sizeof(b2f));
+        b2f.active = true; b2f.cur_node = n_sub;
+        VectorSet(bot_e->s.origin, 300.0f, 920.0f, -680.0f);
+        VectorSet(b2f.goal_pos, -584.0f, -105.0f, -79.0f); /* Elevated VIP heli above subway! */
+        assert(jb_commit_box_escape(bot_e, &b2f, 0, tv(300.0f, 920.0f, -680.0f)) == true);
+        assert(jb_nav_escape[0].escape_node == n_street);
+
+        printf("  54 Phase 2F-nav (40 BSP ladders airborne 0-tr, cliff guards, sprint NODE_LOOP, stair cache, 1.05s laser): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 53 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D/2E UNIT TESTS PASSED!\n");
+    printf("\nALL 54 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D/2E/2F UNIT TESTS PASSED!\n");
     return 0;
 }
