@@ -899,6 +899,8 @@ typedef struct {
     int             human_crouch_state;     /* 0 standing, 1 crouched */
     float           human_crouch_time;      /* timestamp of last crouch toggle */
     float           human_jump_time;        /* timestamp of last ground jump tap */
+    float           human_land_time;        /* timestamp of last air->ground landing (enforces DF_NO_BUNNY & 40Hz parity) */
+    qboolean        human_prev_ground;      /* previous tick groundentity state for landing detection */
     int             human_swim_sign;        /* -1, 0, +1 vertical swim direction */
     float           human_swim_time;        /* timestamp of last vertical swim flip */
     qboolean        human_urgent_evade;     /* set for 1 tick on overhead crusher / live grenade dodge */

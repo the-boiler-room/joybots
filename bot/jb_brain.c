@@ -2958,6 +2958,7 @@ static void jb_update_gaze(edict_t *bot_ent, jb_bot_t *b, const vec3_t steer_tar
             jb_nav.safe_raid_time[my_team] > 0.0f &&
             (level.time - jb_nav.safe_raid_time[my_team]) < 7.5f)
         {
+            /* Fair alarm gaze: look toward the frozen safe-raid alarm spot, NEVER live safe_raider->s.origin! */
             VectorCopy(jb_nav.safe_raid_pos[my_team], cue_pos);
             cue_age = level.time - jb_nav.safe_raid_time[my_team];
             has_cue = true;
@@ -3179,11 +3180,9 @@ static void jb_try_plan_denial_shot(edict_t *bot_ent, jb_bot_t *b)
                 /* FAIRNESS: bot may ONLY trigger crusher denial for an enemy it can ACTUALLY SEE (PVS + vision LOS)! */
                 vec3_t pl_eye;
                 qboolean valid_target;
-                if (!gi.inPVS(eye, pl->s.origin))
-                    continue;
                 VectorCopy(pl->s.origin, pl_eye);
-                pl_eye[2] += 18.0f;
-                if (!JB_NavHasVisionLOS(eye, pl_eye, bot_ent, pl))
+                pl_eye[2] += (pl->viewheight > 4) ? (float)pl->viewheight : 18.0f;
+                if (!gi.inPVS(eye, pl_eye) || !JB_NavHasVisionLOS(eye, pl_eye, bot_ent, pl))
                     continue;
                 valid_target = (jb_nav.safes[si].team == my_team) ||
                                (pl->client->pers.bagcash > 0) ||

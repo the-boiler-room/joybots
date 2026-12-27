@@ -7,6 +7,9 @@
 #include "jb_bot.h"
 #include "jb_nav.h"
 #include "../g_func.h"
+#ifndef DF_NO_BUNNY
+#define DF_NO_BUNNY 64
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12923,8 +12926,10 @@ void JB_NavRecordActor(edict_t *ent)
             }
             is_real_drop = (!tr->air_was_jump && (dz < -48.0f || is_corner_wrap)) ? true : false;
 
-            /* Detect two-tap double-jump chain (<= 0.65s between hop 1 start and hop 2 takeoff) */
-            if (tr->air_was_jump && tr->has_prev_hop &&
+            /* Detect two-tap double-jump chain (<= 0.65s between hop 1 start and hop 2 takeoff).
+             * Never learn/record double-jump chains when DF_NO_BUNNY is enabled. */
+            if (!(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
+                tr->air_was_jump && tr->has_prev_hop &&
                 (tr->takeoff_time - tr->prev_hop_land_t) <= 0.36f &&
                 (tr->takeoff_time - tr->prev_hop_start_t) <= 0.65f &&
                 tr->prev_hop_takeoff_node >= 0 && tr->prev_hop_takeoff_node < jb_nav.num_nodes)
@@ -17131,8 +17136,10 @@ skip_water_exit_ctrl:
         if (!bot_ent->groundentity)
             b->trick_jump_released = true;
 
-        /* JB_TRICK_DOUBLE intermediate step touch: bypass 0.35s jump_cooldown and immediately fire tap #2! */
-        if (b->trick_phase == JB_TPHASE_DOUBLE_TAP && !b->trick_double_fired &&
+        /* JB_TRICK_DOUBLE intermediate step touch: bypass 0.35s jump_cooldown and immediately fire tap #2
+         * ONLY when DF_NO_BUNNY is OFF (prevents 40 Hz cross-map double-jump chains on no-bunny servers!). */
+        if (!(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
+            b->trick_phase == JB_TPHASE_DOUBLE_TAP && !b->trick_double_fired &&
             b->trick_jump_released && bot_ent->groundentity && active_tm &&
             (level.time - b->jump_start_time) >= 0.08f && (level.time - b->jump_start_time) <= 0.72f)
         {
@@ -17868,7 +17875,10 @@ skip_water_exit_ctrl:
 
                     jb_project_wish_to_ucmd(b, wish_dir, 380.0f, ucmd);
                     ucmd->upmove = 280;
-                    b->jump_cooldown = (is_trick_edge && tm && tm->subtype == JB_TRICK_DOUBLE) ? 0.0f : (level.time + 0.35f);
+                    {
+                        qboolean no_bunny = (dmflags && ((int)dmflags->value & DF_NO_BUNNY)) ? true : false;
+                        b->jump_cooldown = (!no_bunny && is_trick_edge && tm && tm->subtype == JB_TRICK_DOUBLE) ? 0.0f : (level.time + 0.35f);
+                    }
 
                     b->air_jumping = true;
                     b->jump_from_node = n_takeoff;
@@ -19706,6 +19716,7 @@ skip_water_exit_ctrl:
     }
     else if (want_jump && JB_BehavEnabled(JB_BEHAV_JUMPPADS) && b->jump_cooldown < level.time &&
              (bot_ent->groundentity || (force_ledge_jump && fabsf(bot_ent->velocity[2]) < 25.0f)) &&
+             bot_ent->velocity[2] <= 65.0f &&
 #ifdef JB_MOD_CRASH
              !cr_combat_no_jump &&
 #endif
@@ -19731,6 +19742,8 @@ skip_water_exit_ctrl:
 #endif
              bot_ent->groundentity && bot_ent->waterlevel == 0 && !escaping && !approach_takeoff &&
              !approaching_ladder && !just_left_ladder &&
+             bot_ent->velocity[2] <= 65.0f &&
+             !(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
              b->stuck_accum < 0.10f && base_speed >= 280.0f && center_ok)
     {
         /* Natural human Q2/Kingpin strafe-jump rhythm in wide open dry travel lanes (Tell #3, 10/40 Hz parity!)
@@ -19908,6 +19921,8 @@ void JB_ResetHumanMoveLimits(jb_bot_t *b)
     b->human_crouch_state = 0;
     b->human_crouch_time = 0.0f;
     b->human_jump_time = 0.0f;
+    b->human_land_time = 0.0f;
+    b->human_prev_ground = true;
     b->human_swim_sign = 0;
     b->human_swim_time = 0.0f;
     b->human_urgent_evade = false;
@@ -20120,20 +20135,43 @@ void JB_ApplyHumanMovementLimits(edict_t *bot_ent, jb_bot_t *b, float dt, usercm
             b->human_crouch_time = level.time;
         }
 
-        /* Ground jump cadence floor (0.16s): prevents pogo jitter while ALWAYS preserving
-         * JB_TRICK_DOUBLE second tap (0.08..0.75s) and shallow waterlevel==1 bank lip vaults! */
-        if (bot_ent->groundentity && raw_u > 50)
+        /* Track air->ground landings and enforce 40Hz-safe jump spacing + DF_NO_BUNNY discipline:
+         * - Under DF_NO_BUNNY (e.g. Bagman / Xmas Bagman): require >=0.22s grounded after landing and never
+         *   jump while already moving steeply up a ramp/slope (prevents cross-map 40Hz double-jump launches!).
+         * - Without DF_NO_BUNNY: preserve JB_TRICK_DOUBLE tap #2 (0.08..0.75s), open-lane strafe-jump chains,
+         *   and shallow waterlevel==1 bank lip vaults while keeping >=0.10s post-land settle for ordinary hops
+         *   and the 0.16s jump cadence floor against pogo jitter. */
         {
-            qboolean allow_fast_jump = ((b->trick_double_fired && b->air_jumping &&
-                                         (level.time - b->jump_start_time) <= 0.75f) ||
-                                        (bot_ent->waterlevel == 1 &&
-                                         (b->water_exit_idx >= 0 ||
-                                          (b->waterjump_time > 0.0f && (level.time - b->waterjump_time) < 0.40f))))
-                                       ? true : false;
-            if (!allow_fast_jump && b->human_jump_time > 0.0f && (level.time - b->human_jump_time) < 0.16f)
-                raw_u = 0;
-            else
-                b->human_jump_time = level.time;
+            qboolean on_ground_now = (bot_ent->groundentity != NULL) ? true : false;
+            qboolean no_bunny = (dmflags && ((int)dmflags->value & DF_NO_BUNNY)) ? true : false;
+            if (!b->human_prev_ground && on_ground_now)
+                b->human_land_time = level.time;
+            b->human_prev_ground = on_ground_now;
+
+            if (on_ground_now && raw_u > 50)
+            {
+                qboolean is_water_vault = (bot_ent->waterlevel == 1 &&
+                                           (b->water_exit_idx >= 0 ||
+                                            (b->waterjump_time > 0.0f && (level.time - b->waterjump_time) < 0.40f)))
+                                          ? true : false;
+                qboolean is_double_tap = (!no_bunny && b->trick_double_fired && b->air_jumping &&
+                                          (level.time - b->jump_start_time) <= 0.75f) ? true : false;
+                qboolean is_strafe_chain = (!no_bunny && b->strafe_jump_until > level.time &&
+                                            bot_ent->velocity[2] <= 65.0f) ? true : false;
+                float min_land_settle = is_water_vault ? 0.0f
+                                      : (no_bunny ? 0.22f
+                                                  : ((is_double_tap || is_strafe_chain) ? 0.0f : 0.10f));
+                if (!is_water_vault && bot_ent->velocity[2] > 65.0f && (no_bunny || !b->air_jumping))
+                    raw_u = 0;
+                else if (min_land_settle > 0.0f && b->human_land_time > 0.0f &&
+                         (level.time - b->human_land_time) < min_land_settle)
+                    raw_u = 0;
+                else if (!is_double_tap && !is_water_vault &&
+                         b->human_jump_time > 0.0f && (level.time - b->human_jump_time) < 0.16f)
+                    raw_u = 0;
+                else
+                    b->human_jump_time = level.time;
+            }
         }
     }
 

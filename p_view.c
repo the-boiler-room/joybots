@@ -1061,7 +1061,7 @@ void G_SetClientEffects (edict_t *ent)
 	{
 		ent->s.effects |= EF_FLAMETHROWER;
 
-		if (ent->health <= 0)
+		if (ent->health <= 0 && IsKeyFrame())
 			ent->onfiretime -= 1;
 	}
 
@@ -1103,6 +1103,8 @@ void G_SetClientEffects (edict_t *ent)
 
 	if (deathmatch_value && teamplay->value && ent->client->pers.bagcash)
 		ent->s.renderfx2 |= RF2_MONEYBAG;
+	else
+		ent->s.renderfx2 &= ~RF2_MONEYBAG;
 
 	if (no_shadows->value)
 		ent->s.renderfx2 |= RF2_NOSHADOW;

@@ -317,13 +317,17 @@ static qboolean MP_PartAllowsLimbDismember (edict_t *targ, int part)
 	if (!modeldir[0])
 		strcpy (modeldir, "male_thug");
 
-	if (!Q_stricmp (modeldir, "male_thug") || !Q_stricmp (modeldir, "male_runt"))
+	if (!Q_stricmp (modeldir, "male_thug") || !Q_stricmp (modeldir, "male_runt") ||
+		!Q_stricmp (modeldir, "male_santa") || !Q_stricmp (modeldir, "male_snowman"))
 		return true;
 	/* Widely distributed dewobble/Kingpin-Central female_chick/body.mdx (478 KB) puts the
 	 * torso in subobject 5 instead of 0, so hiding arm bits 4..6 wipes the torso on clients
 	 * using that pack. female_chick/legs.mdx keeps pelvis in subobject 0 across both packs. */
 	if (!Q_stricmp (modeldir, "female_chick"))
 		return (part == PART_LEGS);
+	/* Xmas female_elf/body.mdx has 7 standard dismemberment subobjects; legs.mdx is single-mesh. */
+	if (!Q_stricmp (modeldir, "female_elf"))
+		return (part == PART_BODY);
 
 	/* Custom player models rarely define Kingpin's 7 standard dismemberment vertex groups
 	 * (and some put torso/body geometry in subobjects 1..3). Keep headshots/decapitation safe. */
@@ -1778,6 +1782,136 @@ void T_DamageMDX (edict_t *targ, edict_t *inflictor, edict_t *attacker, vec3_t d
 
 /*
 ============
+G_ApplyFlameIgnition
+Shared stock Kingpin flamethrower ignition & burn buildup used by both
+T_RadiusDamage and sv_flame_hit direct hits so targets reliably catch fire
+at any range and any sv_fps.
+============
+*/
+void G_ApplyFlameIgnition (edict_t *ent, edict_t *inflictor, edict_t *attacker, vec3_t dir, float points, float heat_scale, int mod)
+{
+	if (!ent || !ent->inuse || ent->health <= 0 || !ent->takedamage)
+		return;
+	if (!(ent->svflags & SVF_MONSTER) && !ent->client)
+		return;
+	if (ent->waterlevel > 1)
+		return;
+	if (heat_scale < 0.0f)
+		heat_scale = 0.0f;
+	if (heat_scale > 1.0f)
+		heat_scale = 1.0f;
+
+	// JOSEPH 29-MAY-99
+	if (ent->onfiretime < -20)
+	{
+		ent->onfiretime = 1;
+
+		if (ent->svflags & SVF_MONSTER)
+			ent->cast_info.aiflags &= ~AI_NO_TALK;
+
+		if (ent->gender == GENDER_FEMALE)
+		{
+			if (ent->health > 80)
+				Voice_Specific (ent, attacker, female_specific, 8);
+			else if (ent->health > 40)
+				Voice_Specific (ent, attacker, female_specific, 7);
+			else
+				Voice_Specific (ent, attacker, female_specific, 6);
+		}
+		else if (ent->gender == GENDER_MALE)
+		{
+			if (ent->health > 80)
+				Voice_Specific (ent, attacker, male_specific, 12);
+			else if (ent->health > 40)
+				Voice_Specific (ent, attacker, male_specific, 11);
+			else
+				Voice_Specific (ent, attacker, male_specific, 10);
+		}
+
+		if (ent->svflags & SVF_MONSTER)
+			ent->cast_info.aiflags |= AI_NO_TALK;
+		{	// play the sound on different channels so it's less likely to get over-written
+			if (ent->last_talk_time == level.time && ent->last_voice && ent->last_voice->soundindex)
+				gi.sound (ent, CHAN_SPECIAL | CHAN_RELIABLE, ent->last_voice->soundindex - 1, 1.0, 2, 0);
+		}
+
+		ent->pain_debounce_time = level.time + 5;
+
+		if (ent->svflags & SVF_MONSTER)
+			ent->cast_info.aiflags |= AI_NO_TALK;	// can't talk anymore, burning
+	}
+
+	if (ent->onfiretime > 0)
+	{
+		if (attacker && (attacker->client || (attacker->svflags & SVF_MONSTER)))
+			ent->onfireent = attacker;
+		else
+			ent->onfireent = NULL;
+
+		if (deathmatch_value && (ent->pain_debounce_time < (level.time + 3)))
+		{
+			if (ent->gender == GENDER_FEMALE)
+			{
+				if (ent->health > 80)
+					Voice_Specific (ent, attacker, female_specific, 8);
+				else if (ent->health > 40)
+					Voice_Specific (ent, attacker, female_specific, 7);
+				else
+					Voice_Specific (ent, attacker, female_specific, 6);
+			}
+			else if (ent->gender == GENDER_MALE)
+			{
+				if (ent->health > 80)
+					Voice_Specific (ent, attacker, male_specific, 12);
+				else if (ent->health > 40)
+					Voice_Specific (ent, attacker, male_specific, 11);
+				else
+					Voice_Specific (ent, attacker, male_specific, 10);
+			}
+
+			if (deathmatch_value)
+			{
+				if (ent->last_talk_time == level.time && ent->last_voice && ent->last_voice->soundindex)
+					gi.sound (ent, CHAN_SPECIAL | CHAN_RELIABLE, ent->last_voice->soundindex - 1, 1.0, 2, 0);
+			}
+
+			ent->pain_debounce_time = level.time + 5;
+		}
+		// END JOSEPH
+
+		ent->onfiretime = 50;
+
+		if (ent->client)
+		{
+			ent->onfiretime = 25;
+
+			// Ridah, in Deathmatch, you should be rewarded for flaming them, not so much just setting them on fire and waiting for them to burn to death
+			if (deathmatch_value)
+			{
+				ent->onfiretime = 10;
+				T_Damage (ent, inflictor, attacker, dir, inflictor ? inflictor->s.origin : ent->s.origin, vec3_origin, (int)points, (int)points, DAMAGE_RADIUS, mod);
+			}
+		}
+
+		if (ent->cast_info.catch_fire)
+			ent->cast_info.catch_fire (ent, attacker);
+
+		if (!ent->client)
+			ent->s.renderfx2 &= ~RF2_DIR_LIGHTS;
+	}
+	else
+	{
+		int buildup = (int)(3.0f * heat_scale * (float)((deathmatch_value != 0) * 2 + 1));
+		if (buildup < 1 && heat_scale > 0.0f)
+			buildup = 1;
+		ent->onfiretime -= buildup;
+		if (ent->onfiretime < -20)
+			G_ApplyFlameIgnition (ent, inflictor, attacker, dir, points, heat_scale, mod);
+	}
+}
+
+/*
+============
 T_RadiusDamage
 ============
 */
@@ -1839,142 +1973,8 @@ void T_RadiusDamage (edict_t *inflictor, edict_t *attacker, float damage, edict_
 
 				if (mod == MOD_FLAMETHROWER && ent->health > 0 && (ent->svflags & SVF_MONSTER || ent->client))
 				{
-
-					// JOSEPH 29-MAY-99
-					if (ent->onfiretime < -20)
-					{
-						ent->onfiretime = 1;
-
-						if (ent->svflags & SVF_MONSTER)
-							ent->cast_info.aiflags &= ~AI_NO_TALK;
-						
-						if (ent->gender == GENDER_FEMALE)
-						{
-							if (ent->health > 80)
-							{
-								Voice_Specific (ent, attacker, female_specific, 8);
-							}
-							else if (ent->health > 40)
-							{
-								Voice_Specific (ent, attacker, female_specific, 7);
-							}
-							else
-							{
-								Voice_Specific (ent, attacker, female_specific, 6);
-							}
-						}
-						else if (ent->gender == GENDER_MALE)
-						{
-							if (ent->health > 80)
-							{
-								Voice_Specific (ent, attacker, male_specific, 12);
-							}
-							else if (ent->health > 40)
-							{
-								Voice_Specific (ent, attacker, male_specific, 11);
-							}
-							else
-							{
-								Voice_Specific (ent, attacker, male_specific, 10);
-							}
-						}
-						
-						if (ent->svflags & SVF_MONSTER)
-							ent->cast_info.aiflags |= AI_NO_TALK;
-						{	// play the sound on different channels so it's less likely to get over-written
-							if (ent->last_talk_time == level.time && ent->last_voice->soundindex)
-							{
-								gi.sound( ent, CHAN_SPECIAL | CHAN_RELIABLE, ent->last_voice->soundindex-1, 1.0, 2, 0 );
-//								gi.sound( ent, CHAN_BODY | CHAN_RELIABLE, ent->last_voice->soundindex-1, 1.0, 2, 0 );
-							}
-						}
-
-						ent->pain_debounce_time = level.time + 5;
-
-						if (ent->svflags & SVF_MONSTER)
-							ent->cast_info.aiflags |= AI_NO_TALK;	// can't talk anymore, burning
-					}
-
-					if (ent->onfiretime > 0)
-					{
-						if (attacker->client || attacker->svflags & SVF_MONSTER)
-							ent->onfireent = attacker;
-						else
-							ent->onfireent = NULL;
-
-						if (deathmatch_value && (ent->pain_debounce_time < (level.time+3)))
-						{
-							if (ent->gender == GENDER_FEMALE)
-							{
-								if (ent->health > 80)
-								{
-									Voice_Specific (ent, attacker, female_specific, 8);
-								}
-								else if (ent->health > 40)
-								{
-									Voice_Specific (ent, attacker, female_specific, 7);
-								}
-								else
-								{
-									Voice_Specific (ent, attacker, female_specific, 6);
-								}
-							}
-							else if (ent->gender == GENDER_MALE)
-							{
-								if (ent->health > 80)
-								{
-									Voice_Specific (ent, attacker, male_specific, 12);
-								}
-								else if (ent->health > 40)
-								{
-									Voice_Specific (ent, attacker, male_specific, 11);
-								}
-								else
-								{
-									Voice_Specific (ent, attacker, male_specific, 10);
-								}
-							}
-	
-							if (deathmatch_value)
-							{	// play the sound on different channels so it's less likely to get over-written
-								if (ent->last_talk_time == level.time && ent->last_voice->soundindex)
-								{
-									gi.sound( ent, CHAN_SPECIAL | CHAN_RELIABLE, ent->last_voice->soundindex-1, 1.0, 2, 0 );
-//									gi.sound( ent, CHAN_ITEM | CHAN_RELIABLE, ent->last_voice->soundindex-1, 1.0, 2, 0 );
-//									gi.sound( ent, CHAN_BODY | CHAN_RELIABLE, ent->last_voice->soundindex-1, 1.0, 2, 0 );
-								}
-							}
-
-							ent->pain_debounce_time = level.time + 5;
-						}
-						// END JOSEPH
-
-						ent->onfiretime = 50;
-
-						if (ent->client)
-						{
-							ent->onfiretime = 25;
-
-							// Ridah, in Deathmatch, you should be rewarded for flaming them, not so much just setting them on fire and waiting for them to burn to death
-							if (deathmatch_value)
-							{
-								ent->onfiretime = 10;
-								T_Damage (ent, inflictor, attacker, dir, inflictor->s.origin, vec3_origin, (int)points, (int)points, DAMAGE_RADIUS, mod);
-							}
-						}
-
-						if (ent->cast_info.catch_fire)
-						{
-							ent->cast_info.catch_fire( ent, attacker );
-						}
-
-						if (!ent->client)
-							ent->s.renderfx2 &= ~RF2_DIR_LIGHTS;
-					}
-					else
-					{
-						ent->onfiretime -= (int) (3.0 * (1.0 - VectorLength (v)/radius) * (float)((deathmatch_value!=0)*2 + 1));
-					}
+					float heat_scale = 1.0f - (VectorLength (v) / radius);
+					G_ApplyFlameIgnition (ent, inflictor, attacker, dir, points, heat_scale, mod);
 				}
 				else	// do the damage as normal
 				{

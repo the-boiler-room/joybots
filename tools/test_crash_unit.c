@@ -41,9 +41,9 @@ game_import_t    gi;
 game_export_ex_t globals_ex;
 game_locals_t    game;
 level_locals_t   level;
-edict_t          *g_edicts = NULL;
 int              framerate = 10;
 float            frametime = 0.1f;
+edict_t          *g_edicts = NULL;
 
 static edict_t   mock_edicts[96];
 static gclient_t mock_clients[MAX_CLIENTS];

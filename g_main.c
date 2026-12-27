@@ -892,7 +892,7 @@ void G_RunFrame (void)
 				ent->onfiretime = 0;
 			}
 
-			// On fire (paced at 10 Hz so burn duration & DPS match stock at any sv_fps)
+			// On fire (paced at 10 Hz so ignition buildup, burn duration, and DPS match stock at any sv_fps)
 			if (IsKeyFrame())
 			{
 			if (ent->onfiretime < 0)

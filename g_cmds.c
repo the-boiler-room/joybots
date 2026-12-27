@@ -2469,7 +2469,7 @@ void Cmd_Vote_f (edict_t *ent, char *vote)
 		MM_ChangeMapByName (ent, gi.argv(2), true);
 	}
 	else if (!JB_VoteStart (ent, vote, gi.argv(2)))
-		gi.cprintf(ent, PRINT_HIGH, "Vote YES or NO (or: map <name>, bots, nobots, levelbots, botskill, botchat, morebots, lessbots, botcount, addbot)\n");
+		gi.cprintf(ent, PRINT_HIGH, "Vote YES or NO (or: map <name>, bots, nobots, levelbots, botskill, botchat, morebots, lessbots, botcount, addbot, removebot)\n");
 }
 
 void Cmd_Elect_f (edict_t *ent)
