@@ -6,6 +6,9 @@
 
 #include "jb_bot.h"
 #include "../g_func.h"
+#ifndef DF_NO_BUNNY
+#define DF_NO_BUNNY 64
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9374,8 +9377,10 @@ void JB_NavRecordActor(edict_t *ent)
             }
             is_real_drop = (!tr->air_was_jump && (dz < -48.0f || is_corner_wrap)) ? true : false;
 
-            /* Detect two-tap double-jump chain (<= 0.65s between hop 1 start and hop 2 takeoff) */
-            if (tr->air_was_jump && tr->has_prev_hop &&
+            /* Detect two-tap double-jump chain (<= 0.65s between hop 1 start and hop 2 takeoff).
+             * Never learn/record double-jump chains when DF_NO_BUNNY is enabled. */
+            if (!(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
+                tr->air_was_jump && tr->has_prev_hop &&
                 (tr->takeoff_time - tr->prev_hop_land_t) <= 0.36f &&
                 (tr->takeoff_time - tr->prev_hop_start_t) <= 0.65f &&
                 tr->prev_hop_takeoff_node >= 0 && tr->prev_hop_takeoff_node < jb_nav.num_nodes)
@@ -12300,8 +12305,10 @@ skip_water_exit_ctrl:
         if (!bot_ent->groundentity)
             b->trick_jump_released = true;
 
-        /* JB_TRICK_DOUBLE intermediate step touch: bypass 0.35s jump_cooldown and immediately fire tap #2! */
-        if (b->trick_phase == JB_TPHASE_DOUBLE_TAP && !b->trick_double_fired &&
+        /* JB_TRICK_DOUBLE intermediate step touch: bypass 0.35s jump_cooldown and immediately fire tap #2
+         * ONLY when DF_NO_BUNNY is OFF (prevents 40 Hz cross-map double-jump chains on no-bunny servers!). */
+        if (!(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
+            b->trick_phase == JB_TPHASE_DOUBLE_TAP && !b->trick_double_fired &&
             b->trick_jump_released && bot_ent->groundentity && active_tm &&
             (level.time - b->jump_start_time) >= 0.08f && (level.time - b->jump_start_time) <= 0.72f)
         {
@@ -12854,7 +12861,10 @@ skip_water_exit_ctrl:
 
                     jb_project_wish_to_ucmd(b, wish_dir, 380.0f, ucmd);
                     ucmd->upmove = 280;
-                    b->jump_cooldown = (is_trick_edge && tm && tm->subtype == JB_TRICK_DOUBLE) ? 0.0f : (level.time + 0.35f);
+                    {
+                        qboolean no_bunny = (dmflags && ((int)dmflags->value & DF_NO_BUNNY)) ? true : false;
+                        b->jump_cooldown = (!no_bunny && is_trick_edge && tm && tm->subtype == JB_TRICK_DOUBLE) ? 0.0f : (level.time + 0.35f);
+                    }
 
                     b->air_jumping = true;
                     b->jump_from_node = n_takeoff;
@@ -14373,6 +14383,7 @@ skip_water_exit_ctrl:
         ucmd->upmove = (JB_MOD_IS_CRASH() || JB_IsExplorePacifist()) ? -400 : -200;
     }
     else if (want_jump && JB_BehavEnabled(JB_BEHAV_JUMPPADS) && b->jump_cooldown < level.time && bot_ent->groundentity &&
+             bot_ent->velocity[2] <= 65.0f &&
              (force_ledge_jump || b->stuck_accum < 0.25f))
     {
         if (bot_ent->client && (bot_ent->client->ps.pmove.pm_flags & PMF_JUMP_HELD))
@@ -14393,6 +14404,8 @@ skip_water_exit_ctrl:
                (b->threat_time <= 0.0f || (level.time - b->threat_time) > 6.5f))) &&
 #endif
              bot_ent->groundentity && bot_ent->waterlevel == 0 && !escaping && !approach_takeoff &&
+             bot_ent->velocity[2] <= 65.0f &&
+             !(dmflags && ((int)dmflags->value & DF_NO_BUNNY)) &&
              b->stuck_accum < 0.10f && b->jump_cooldown < level.time && base_speed >= 280.0f && center_ok)
     {
         /* Corridor travel hops for high-jump personas on clear flat straightaways (>=260u clearance) */
@@ -14621,13 +14634,33 @@ void JB_ApplyHumanMovementLimits(edict_t *bot_ent, jb_bot_t *b, float dt, usercm
             b->human_crouch_time = level.time;
         }
 
-        /* Ground jump cadence floor (0.16s): prevents 10Hz pogo jitter while keeping 0.18..0.22s double-jumps */
-        if (bot_ent->groundentity && raw_u > 50)
+        /* Track air->ground landings and enforce 40Hz-safe jump spacing + DF_NO_BUNNY discipline:
+         * - Under DF_NO_BUNNY (e.g. Bagman / Xmas Bagman): require >=0.22s grounded after landing and never
+         *   jump while already moving steeply up a ramp/slope (prevents cross-map 40Hz double-jump launches!).
+         * - Even without DF_NO_BUNNY: require >=0.10s grounded after landing for ordinary jumps (10Hz parity)
+         *   and preserve the 0.16s jump cadence floor. */
         {
-            if (b->human_jump_time > 0.0f && (level.time - b->human_jump_time) < 0.16f)
-                raw_u = 0;
-            else
-                b->human_jump_time = level.time;
+            qboolean on_ground_now = (bot_ent->groundentity != NULL) ? true : false;
+            qboolean no_bunny = (dmflags && ((int)dmflags->value & DF_NO_BUNNY)) ? true : false;
+            if (!b->human_prev_ground && on_ground_now)
+                b->human_land_time = level.time;
+            b->human_prev_ground = on_ground_now;
+
+            if (on_ground_now && raw_u > 50)
+            {
+                qboolean is_double_tap = (!no_bunny && b->trick_double_fired && b->air_jumping &&
+                                          (level.time - b->jump_start_time) <= 0.75f) ? true : false;
+                float min_land_settle = no_bunny ? 0.22f : (is_double_tap ? 0.0f : 0.10f);
+                if (bot_ent->velocity[2] > 65.0f && (no_bunny || !b->air_jumping))
+                    raw_u = 0;
+                else if (min_land_settle > 0.0f && b->human_land_time > 0.0f &&
+                         (level.time - b->human_land_time) < min_land_settle)
+                    raw_u = 0;
+                else if (b->human_jump_time > 0.0f && (level.time - b->human_jump_time) < 0.16f)
+                    raw_u = 0;
+                else
+                    b->human_jump_time = level.time;
+            }
         }
     }
 

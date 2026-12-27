@@ -3280,8 +3280,73 @@ int main(void)
                s_bag25, s_bag150);
     }
 
+    printf("\n=== UNIT TEST 43: DF_NO_BUNNY Post-Land Settle & 40 Hz Mid-Ramp Launch Guard ===\n");
+    {
+        edict_t b_ent_val;
+        gclient_t b_cli_val;
+        jb_bot_t h_bot;
+        usercmd_t ucmd;
+        float saved_dmflags = dmflags->value;
+
+        memset(&b_ent_val, 0, sizeof(b_ent_val));
+        memset(&b_cli_val, 0, sizeof(b_cli_val));
+        memset(&h_bot, 0, sizeof(h_bot));
+        b_ent_val.inuse = true;
+        b_ent_val.client = &b_cli_val;
+        b_ent_val.health = 100;
+        b_ent_val.groundentity = NULL; /* airborne */
+        h_bot.active = true;
+        h_bot.profile.movement_tech = 0.90f;
+        dmflags->value = (float)(1812 | DF_NO_BUNNY);
+
+        /* Step 1: airborne tick */
+        level.time = 200.00f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 400;
+        JB_ApplyHumanMovementLimits(&b_ent_val, &h_bot, 0.025f, &ucmd);
+
+        /* Step 2: 25ms later (40 Hz), land on ground and immediately request jump -> MUST be suppressed under DF_NO_BUNNY */
+        b_ent_val.groundentity = &mock_edicts[0];
+        level.time = 200.025f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 400;
+        ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&b_ent_val, &h_bot, 0.025f, &ucmd);
+        assert(ucmd.upmove == 0);
+
+        /* Step 3: 150ms after landing (< 0.22s settle) -> STILL suppressed under DF_NO_BUNNY */
+        level.time = 200.175f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 400;
+        ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&b_ent_val, &h_bot, 0.025f, &ucmd);
+        assert(ucmd.upmove == 0);
+
+        /* Step 4: 260ms after landing (> 0.22s settle), flat ground (vz=0) -> ALLOWED */
+        level.time = 200.285f;
+        b_ent_val.velocity[2] = 0.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 400;
+        ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&b_ent_val, &h_bot, 0.025f, &ucmd);
+        assert(ucmd.upmove == 280);
+
+        /* Step 5: climbing a steep ramp with vz = 115 (> 65) after settle -> MUST suppress mid-ramp stack jump */
+        level.time = 201.00f;
+        b_ent_val.velocity[2] = 115.0f;
+        h_bot.human_jump_time = 199.0f;
+        memset(&ucmd, 0, sizeof(ucmd));
+        ucmd.forwardmove = 400;
+        ucmd.upmove = 280;
+        JB_ApplyHumanMovementLimits(&b_ent_val, &h_bot, 0.025f, &ucmd);
+        assert(ucmd.upmove == 0);
+
+        dmflags->value = saved_dmflags;
+        printf("  43 DF_NO_BUNNY post-land settle (0.025s/0.175s blocked, 0.285s ok) & ramp vz=115 guard: OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 42 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE & BAG-CHASE UNIT TESTS PASSED!\n");
+    printf("\nALL 43 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & NO-BUNNY UNIT TESTS PASSED!\n");
     return 0;
 }

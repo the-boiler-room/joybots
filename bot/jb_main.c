@@ -1834,16 +1834,24 @@ void JB_OnItemPickup(edict_t *item_ent, edict_t *picker)
 void JB_OnSafeSteal(edict_t *thief, int victim_team, int amount)
 {
     int i;
+    vec3_t alarm_pos;
     (void)amount;
     if (victim_team == 1 || victim_team == 2)
     {
+        /* Fair Bagman alarm: freeze the alert at the safe coordinates (NEVER expose live thief->s.origin
+         * through walls via safe_raider GPS!). Defenders hear the safe alarm and rush the safe/chokepoints. */
+        if (jb_nav.has_safe[victim_team])
+            VectorCopy(jb_nav.safe_pos[victim_team], alarm_pos);
+        else if (thief)
+            VectorCopy(thief->s.origin, alarm_pos);
+        else
+            VectorClear(alarm_pos);
+
         jb_nav.safe_raid_time[victim_team] = level.time;
-        jb_nav.safe_raider[victim_team] = thief;
+        jb_nav.safe_raider[victim_team] = NULL;
+        VectorCopy(alarm_pos, jb_nav.safe_raid_pos[victim_team]);
         if (thief)
-        {
-            VectorCopy(thief->s.origin, jb_nav.safe_raid_pos[victim_team]);
-            JB_OnSoundEvent(thief, thief->s.origin, 0.65f);
-        }
+            JB_OnSoundEvent(thief, alarm_pos, 0.65f);
 
         {
             int mc = jb_max_clients_clamped();

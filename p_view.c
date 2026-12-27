@@ -1061,7 +1061,7 @@ void G_SetClientEffects (edict_t *ent)
 	{
 		ent->s.effects |= EF_FLAMETHROWER;
 
-		if (ent->health <= 0)
+		if (ent->health <= 0 && IsKeyFrame())
 			ent->onfiretime -= 1;
 	}
 

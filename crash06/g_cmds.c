@@ -4083,7 +4083,7 @@ void Cmd_Vote_f (edict_t *ent, char *vote)
 	else if (Q_stricmp (vote, "no") == 0)
 		Cmd_No_f (ent);
 	else if (!JB_VoteStart (ent, vote, gi.argv(2)))
-		gi.cprintf(ent,PRINT_HIGH,"Vote YES, NO, BOTS, NOBOTS, LEVELBOTS, BOTSKILL, BOTCHAT, MOREBOTS, LESSBOTS, BOTCOUNT, or ADDBOT\n");
+		gi.cprintf(ent,PRINT_HIGH,"Vote YES, NO, BOTS, NOBOTS, LEVELBOTS, BOTSKILL, BOTCHAT, MOREBOTS, LESSBOTS, BOTCOUNT, ADDBOT, or REMOVEBOT\n");
 }
 
 // MH: updated/replaced

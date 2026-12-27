@@ -39,13 +39,70 @@ enum {
     JB_VT_MOREBOTS,
     JB_VT_LESSBOTS,
     JB_VT_BOTCOUNT,
-    JB_VT_ADDBOT
+    JB_VT_ADDBOT,
+    JB_VT_REMOVEBOT
 };
 
 static int   jb_pending_vote_type = JB_VT_NONE;
 static float jb_pending_vote_fval = 0.0f;
 static int   jb_pending_vote_ival = 0;
 static char  jb_pending_vote_desc[96];
+static char  jb_pending_vote_target[64];
+
+#define JB_MAX_VOTED_OUT 32
+static char  jb_voted_out_names[JB_MAX_VOTED_OUT][32];
+static int   jb_num_voted_out = 0;
+
+static void jb_clear_all_voted_out(void)
+{
+    jb_num_voted_out = 0;
+}
+
+static qboolean jb_is_voted_out(const char *name)
+{
+    int i;
+    if (!name || !name[0])
+        return false;
+    for (i = 0; i < jb_num_voted_out; i++)
+    {
+        if (!Q_stricmp(jb_voted_out_names[i], name))
+            return true;
+    }
+    return false;
+}
+
+static void jb_mark_voted_out(const char *name)
+{
+    if (!name || !name[0] || jb_is_voted_out(name))
+        return;
+    if (jb_num_voted_out >= JB_MAX_VOTED_OUT)
+    {
+        memmove(jb_voted_out_names[0], jb_voted_out_names[1],
+                sizeof(jb_voted_out_names[0]) * (JB_MAX_VOTED_OUT - 1));
+        jb_num_voted_out = JB_MAX_VOTED_OUT - 1;
+    }
+    strncpy(jb_voted_out_names[jb_num_voted_out], name, sizeof(jb_voted_out_names[0]) - 1);
+    jb_voted_out_names[jb_num_voted_out][sizeof(jb_voted_out_names[0]) - 1] = '\0';
+    jb_num_voted_out++;
+}
+
+static void jb_clear_voted_out(const char *name)
+{
+    int i;
+    if (!name || !name[0])
+        return;
+    for (i = 0; i < jb_num_voted_out; i++)
+    {
+        if (!Q_stricmp(jb_voted_out_names[i], name))
+        {
+            if (i + 1 < jb_num_voted_out)
+                memmove(jb_voted_out_names[i], jb_voted_out_names[i + 1],
+                        sizeof(jb_voted_out_names[0]) * (jb_num_voted_out - i - 1));
+            jb_num_voted_out--;
+            return;
+        }
+    }
+}
 
 static void jb_pop_trim(char *s)
 {
@@ -125,6 +182,7 @@ void JB_PopLoadMapConfig(const char *mapname)
     memset(&jb_map_cfg, 0, sizeof(jb_map_cfg));
     jb_map_cfg.skill_override = -1.0f;
     jb_pop_next_check = level.time + 2.0f;
+    jb_clear_all_voted_out();
 
     Com_sprintf(path, sizeof(path), "%s/maps/_default.cfg", gamedir);
     jb_load_map_cfg_file(path);
@@ -354,6 +412,7 @@ void JB_PopRestoreServerDefaults(void)
     gi.cvar_set("jb_chat", jb_def_chat);
     gi.cvar_set("jb_min_players", jb_def_min_players);
     gi.cvar_set("jb_max_players", jb_def_max_players);
+    jb_clear_all_voted_out();
     jb_pop_next_check = level.time + 0.5f;
     gi.bprintf(PRINT_HIGH, "Joybots: all human players left; restoring default bot mode\n");
     JB_PopSyncBotStateAll();
@@ -573,6 +632,8 @@ static const char *jb_pick_next_bot_name(int desired_team, qboolean *out_pinned)
         pidx = JB_FindPersonaByName(jb_map_cfg.pinned_names[i]);
         if (pidx >= 0 && !jb_persona_already_in_game(pidx))
         {
+            if (jb_is_voted_out(jb_personas[pidx].name))
+                continue;
             if (!allow_dop && (jb_persona_human_tier(pidx) >= 1 || JB_NameMatchesConnectedHuman(jb_personas[pidx].name)))
                 continue;
             *out_pinned = true;
@@ -619,6 +680,8 @@ static const char *jb_pick_next_bot_name(int desired_team, qboolean *out_pinned)
                 if (!jb_personas[idx].auto_spawn)
                     continue;
                 if (jb_persona_already_in_game(idx))
+                    continue;
+                if (jb_is_voted_out(jb_personas[idx].name))
                     continue;
                 if (!allow_dop && JB_NameMatchesConnectedHuman(jb_personas[idx].name))
                     continue;
@@ -710,8 +773,71 @@ static edict_t *jb_pick_bot_to_evict(int require_team)
     return best;
 }
 
+static edict_t *jb_find_active_bot_by_selector(const char *selector)
+{
+    int i, mc;
+    const char *sel_clean;
+    unsigned char pfx;
+
+    if (!selector || !selector[0])
+        return NULL;
+
+    mc = jb_pop_max_clients();
+    for (i = 0; i < mc; i++)
+    {
+        edict_t *e = g_edicts + 1 + i;
+        if (!e->inuse || !jb_bots[i].active || !e->client)
+            continue;
+        if (!Q_stricmp(e->client->pers.netname, selector))
+            return e;
+    }
+
+    sel_clean = selector;
+    pfx = JB_GetBotPrefixByte();
+    if ((unsigned char)sel_clean[0] == pfx ||
+        (unsigned char)sel_clean[0] == (pfx & 0x7Fu) ||
+        (unsigned char)sel_clean[0] == '+' ||
+        (unsigned char)sel_clean[0] >= 128)
+        sel_clean++;
+
+    for (i = 0; i < mc; i++)
+    {
+        edict_t *e = g_edicts + 1 + i;
+        const char *nn;
+        if (!e->inuse || !jb_bots[i].active || !e->client)
+            continue;
+        nn = e->client->pers.netname;
+        if ((nn[0] && !Q_stricmp(nn + 1, sel_clean)) ||
+            (jb_bots[i].profile.slug[0] && !Q_stricmp(jb_bots[i].profile.slug, sel_clean)) ||
+            (jb_bots[i].profile.name[0] && !Q_stricmp(jb_bots[i].profile.name, sel_clean)))
+            return e;
+    }
+    return NULL;
+}
+
+static const char *jb_clean_bot_display_name(const edict_t *bot_ent)
+{
+    const jb_bot_t *b;
+    const char *nn;
+    unsigned char pfx;
+
+    if (!bot_ent || !bot_ent->client)
+        return "";
+    b = JB_GetBot((edict_t *)bot_ent);
+    if (b && b->profile.name[0])
+        return b->profile.name;
+    nn = bot_ent->client->pers.netname;
+    pfx = JB_GetBotPrefixByte();
+    if (nn[0] && ((unsigned char)nn[0] == pfx ||
+                  (unsigned char)nn[0] == (pfx & 0x7Fu) ||
+                  (unsigned char)nn[0] == '+' ||
+                  (unsigned char)nn[0] >= 128))
+        return nn + 1;
+    return nn;
+}
+
 /* =========================================================================
- * Human-Only Bot Voting (`vote bots|nobots|levelbots|botskill|botchat|morebots|lessbots|botcount`)
+ * Human-Only Bot Voting (`vote bots|nobots|levelbots|botskill|botchat|morebots|lessbots|botcount|addbot|removebot`)
  * ========================================================================= */
 void JB_VoteClear(void)
 {
@@ -719,9 +845,10 @@ void JB_VoteClear(void)
     jb_pending_vote_fval = 0.0f;
     jb_pending_vote_ival = 0;
     jb_pending_vote_desc[0] = '\0';
+    jb_pending_vote_target[0] = '\0';
 }
 
-static void jb_apply_bot_vote_now(int vtype, float fval, int ival, const char *desc)
+static void jb_apply_bot_vote_now(int vtype, float fval, int ival, const char *desc, const char *target_str)
 {
     char buf[24];
     int tdm = 0, t1 = 0, t2 = 0;
@@ -755,6 +882,7 @@ static void jb_apply_bot_vote_now(int vtype, float fval, int ival, const char *d
         gi.cvar_set("jb_bot_mode", "autofill");
         gi.cvar_set("jb_enable", "1");
         gi.cvar_set("jb_autofill", "1");
+        jb_clear_all_voted_out();
         jb_pop_next_check = level.time;
         gi.bprintf(PRINT_HIGH, "The bot vote has passed (%s)\n", desc);
         gi.bprintf(PRINT_HIGH, "Bots have been re-enabled by vote\n");
@@ -840,6 +968,7 @@ static void jb_apply_bot_vote_now(int vtype, float fval, int ival, const char *d
                 gi.bprintf(PRINT_HIGH, "Bot +%s is already in the match\n", bname);
                 break;
             }
+            jb_clear_voted_out(bname);
 
             if (jb_bot_mode == JB_MODE_OFF)
             {
@@ -940,13 +1069,61 @@ static void jb_apply_bot_vote_now(int vtype, float fval, int ival, const char *d
             JB_PopSyncBotStateAll();
         }
         break;
+
+    case JB_VT_REMOVEBOT:
+        {
+            edict_t *target = jb_find_active_bot_by_selector(target_str);
+            if (!target || !target->client)
+            {
+                gi.bprintf(PRINT_HIGH, "The bot vote passed, but bot '%s' is no longer in the match\n",
+                           (target_str && target_str[0]) ? target_str : "");
+                break;
+            }
+            {
+                char disp_name[64];
+                char exact_netname[64];
+                int cur_tot_before = JB_CountActiveHumans(0) + JB_CountBots(0);
+
+                strncpy(disp_name, jb_clean_bot_display_name(target), sizeof(disp_name) - 1);
+                disp_name[sizeof(disp_name) - 1] = '\0';
+                strncpy(exact_netname, target->client->pers.netname, sizeof(exact_netname) - 1);
+                exact_netname[sizeof(exact_netname) - 1] = '\0';
+
+                jb_mark_voted_out(disp_name);
+                if (JB_RemoveBot(exact_netname))
+                {
+                    if (jb_bot_mode == JB_MODE_AUTOFILL && (!teamplay || !teamplay->value))
+                    {
+                        int new_tot = cur_tot_before - 1;
+                        jb_get_effective_targets(&tdm, &t1, &t2);
+                        if (new_tot < 1)
+                            new_tot = 1;
+                        if (new_tot < tdm)
+                        {
+                            Com_sprintf(buf, sizeof(buf), "%d", new_tot);
+                            gi.cvar_set("jb_min_players", buf);
+                            gi.cvar_set("jb_max_players", buf);
+                        }
+                    }
+                    gi.bprintf(PRINT_HIGH, "The bot vote has passed (removed +%s)\n", disp_name);
+                }
+                else
+                {
+                    gi.bprintf(PRINT_HIGH, "The bot vote passed, but +%s could not be removed\n", disp_name);
+                }
+                jb_pop_next_check = level.time + 0.75f;
+                JB_PopSyncBotStateAll();
+            }
+        }
+        break;
     }
 }
 
 void JB_VoteApplyPassed(void)
 {
     if (jb_pending_vote_type != JB_VT_NONE)
-        jb_apply_bot_vote_now(jb_pending_vote_type, jb_pending_vote_fval, jb_pending_vote_ival, jb_pending_vote_desc);
+        jb_apply_bot_vote_now(jb_pending_vote_type, jb_pending_vote_fval, jb_pending_vote_ival,
+                              jb_pending_vote_desc, jb_pending_vote_target);
     JB_VoteClear();
 }
 
@@ -965,11 +1142,41 @@ qboolean JB_VoteStart(edict_t *ent, const char *subcmd, const char *arg)
     float fval = 0.0f;
     int ival = 0;
     char desc[96];
+    char target_name[64];
+    char joined_arg[64];
     edict_t *dude;
     int i, human_voters = 0;
 
+    target_name[0] = '\0';
+    joined_arg[0] = '\0';
+
     if (!ent || !ent->client || JB_IsBot(ent) || !subcmd || !subcmd[0])
         return false;
+
+    /* Join multi-word unquoted bot names (e.g. "vote removebot Big Boss") */
+    if ((!Q_stricmp(subcmd, "addbot") || !Q_stricmp(subcmd, "removebot") || !Q_stricmp(subcmd, "kickbot")) &&
+        gi.argc() > 3)
+    {
+        int ai;
+        size_t pos = 0;
+        for (ai = 2; ai < gi.argc() && pos + 1 < sizeof(joined_arg); ai++)
+        {
+            const char *tok = gi.argv(ai);
+            size_t tlen;
+            if (!tok || !tok[0])
+                continue;
+            if (pos > 0 && pos + 1 < sizeof(joined_arg))
+                joined_arg[pos++] = ' ';
+            tlen = strlen(tok);
+            if (pos + tlen >= sizeof(joined_arg))
+                tlen = sizeof(joined_arg) - 1 - pos;
+            memcpy(joined_arg + pos, tok, tlen);
+            pos += tlen;
+            joined_arg[pos] = '\0';
+        }
+        if (joined_arg[0])
+            arg = joined_arg;
+    }
 
     if (!Q_stricmp(subcmd, "nobots"))
     {
@@ -1095,6 +1302,27 @@ qboolean JB_VoteStart(edict_t *ent, const char *subcmd, const char *arg)
         vtype = JB_VT_ADDBOT;
         Com_sprintf(desc, sizeof(desc), "adding bot +%s", jb_personas[pidx].name);
     }
+    else if (!Q_stricmp(subcmd, "removebot") || !Q_stricmp(subcmd, "kickbot"))
+    {
+        edict_t *target;
+        const char *disp;
+        if (!arg || !arg[0])
+        {
+            cprintf(ent, PRINT_HIGH, "Usage: vote removebot <botname>\n");
+            return true;
+        }
+        target = jb_find_active_bot_by_selector(arg);
+        if (!target || !target->client)
+        {
+            cprintf(ent, PRINT_HIGH, "No active bot matching '%s' is in the match\n", arg);
+            return true;
+        }
+        strncpy(target_name, target->client->pers.netname, sizeof(target_name) - 1);
+        target_name[sizeof(target_name) - 1] = '\0';
+        disp = jb_clean_bot_display_name(target);
+        vtype = JB_VT_REMOVEBOT;
+        Com_sprintf(desc, sizeof(desc), "removing bot +%s", disp[0] ? disp : arg);
+    }
     else
     {
         return false;
@@ -1152,7 +1380,7 @@ qboolean JB_VoteStart(edict_t *ent, const char *subcmd, const char *arg)
     if (human_voters <= 1)
     {
         /* Solo human passes immediately without waiting on a nonexistent second voter */
-        jb_apply_bot_vote_now(vtype, fval, ival, desc);
+        jb_apply_bot_vote_now(vtype, fval, ival, desc, target_name);
         return true;
     }
 
@@ -1175,6 +1403,8 @@ qboolean JB_VoteStart(edict_t *ent, const char *subcmd, const char *arg)
     jb_pending_vote_ival = ival;
     strncpy(jb_pending_vote_desc, desc, sizeof(jb_pending_vote_desc) - 1);
     jb_pending_vote_desc[sizeof(jb_pending_vote_desc) - 1] = '\0';
+    strncpy(jb_pending_vote_target, target_name, sizeof(jb_pending_vote_target) - 1);
+    jb_pending_vote_target[sizeof(jb_pending_vote_target) - 1] = '\0';
 
     gi.bprintf(PRINT_CHAT, "%s has requested %s. Please vote YES or NO\n",
                ent->client->pers.netname, desc);

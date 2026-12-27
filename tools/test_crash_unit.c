@@ -41,6 +41,8 @@ game_import_t    gi;
 game_export_ex_t globals_ex;
 game_locals_t    game;
 level_locals_t   level;
+int              framerate = 10;
+float            frametime = 0.1f;
 edict_t          *g_edicts = NULL;
 
 static edict_t   mock_edicts[96];
@@ -4530,7 +4532,7 @@ int main(void)
     }
     printf("  12 func_explosive low/high blocker detection, broken states & Round-2+ negative-health respawn: OK!\n");
 
-    printf("\n=== TEST 13: Crash Team-Skin Consistency (Team 1 = 056 057, Team 2 = 031 031) ===\n");
+    printf("\n=== TEST 13: Crash Team-Skin Consistency (Team 1 = csq csq, Team 2 = cmf cmf) ===\n");
     {
         jb_persona_t p;
         const char *s1, *s2;
@@ -4539,8 +4541,8 @@ int main(void)
         strcpy(p.skin_nikki, "female_chick/012 032 033");
         s1 = JB_GetPersonaSkin(&p, 1);
         s2 = JB_GetPersonaSkin(&p, 2);
-        assert(strcmp(s1, "male_thug/009 056 057") == 0);
-        assert(strcmp(s2, "female_chick/012 031 031") == 0);
+        assert(strcmp(s1, "male_thug/009 csq csq") == 0);
+        assert(strcmp(s2, "female_chick/012 cmf cmf") == 0);
         printf("  13 Team skins strictly matched (T1='%s', T2='%s'): OK!\n", s1, s2);
     }
 
