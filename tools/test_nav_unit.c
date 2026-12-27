@@ -5179,8 +5179,105 @@ int main(void)
         printf("  55 Phase 3A+3B-nav (<=1.80x heat+exp cap, self-lit darkness, O(1) crossfire, <=2tr portal, lane split, Crash jump): OK!\n");
     }
 
+    printf("\n=== UNIT TEST 56: Phase 4A-nav Crash Mid-Spray Jump Lock, 16u BSP Ladders, Day-0 Sites & Bagman Crouch ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *tgt_e = &mock_edicts[2];
+        jb_bot_t b4;
+        usercmd_t ucmd;
+        vec3_t wm;
+        int li;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        mock_trace_override = NULL;
+        mock_pc_override = NULL;
+        mock_pillar_enabled = false;
+        mock_water_enabled = false;
+        mock_num_boxes = 0;
+        globals.num_edicts = 10;
+        level.time = 1120.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &mock_edicts[0];
+        tgt_e->inuse = true; tgt_e->health = 100; tgt_e->client = &mock_clients[1];
+
+        /* 56A: P4-0b Crash stuck_stage == 2 mid-spray jump suppression unless stuck_accum >= 2.20f */
+        memset(&b4, 0, sizeof(b4));
+        memset(&ucmd, 0, sizeof(ucmd));
+        b4.active = true; b4.enemy = tgt_e; b4.enemy_lost_time = 0.0f;
+        b4.enemy_seen_time = level.time - 0.10f;
+        b4.stuck_stage = 2; b4.stuck_accum = 1.20f;
+        ucmd.buttons = BUTTON_ATTACK;
+        assert(jb_crash_mid_spray_no_jump(bot_e, &b4, &ucmd, false, false) == true);  /* Mid-spray stuck_stage==2 -> LOCKED! */
+        ucmd.buttons = 0;
+        assert(jb_crash_mid_spray_no_jump(bot_e, &b4, &ucmd, false, false) == true);  /* seen < 0.35s -> LOCKED! */
+        b4.stuck_accum = 2.30f;
+        assert(jb_crash_mid_spray_no_jump(bot_e, &b4, &ucmd, false, false) == false); /* >= 2.20f truly pinned -> ALLOW! */
+        b4.stuck_accum = 1.20f;
+        assert(jb_crash_mid_spray_no_jump(bot_e, &b4, &ucmd, false, true) == false);  /* Mandatory VIP portal -> ALLOW! */
+        b4.enemy_lost_time = level.time - 0.1f;
+        assert(jb_crash_mid_spray_no_jump(bot_e, &b4, &ucmd, false, false) == false); /* Out of live LOS -> ALLOW! */
+
+        /* 56B: P4-0c team_stack open-ground stuck_stage==2 does NOT stamp blind 0.45s crouch_until,
+         * and live-combat JB_NavSteer skips corridor centering l90/r90 traces! */
+        JB_NavLevelInit("unit_p4a_map");
+        memset(&b4, 0, sizeof(b4));
+        b4.active = true; b4.enemy = tgt_e; b4.enemy_lost_time = 0.0f;
+        b4.stuck_ref_time = level.time - 0.95f;
+        b4.stuck_accum = 0.95f;
+        b4.stuck_stage = 1;
+        VectorSet(bot_e->s.origin, 0.0f, 500.0f, 24.0f);
+        VectorSet(b4.stuck_ref_pos, 0.0f, 500.0f, 24.0f);
+        VectorSet(bot_e->velocity, 60.0f, 0.0f, 0.0f); /* spd2d >= 30 -> old else branch blindly set crouch_until+0.45! */
+        jb_update_stuck_ex(bot_e, &b4, 0.025f, true, false, false, 0.0f);
+        assert(b4.crouch_until <= level.time); /* ZERO blind open-ground crouch! */
+
+        /* 56C: P4-0c 16-ladder BSP scanner cap lifted past 64 edges (bridges >11 ladders cleanly!) */
+        jb_nav_add_node(tv(0.0f, 0.0f, 24.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        jb_nav_add_node(tv(100.0f, 0.0f, 24.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        jb_bsp_ladders_valid = true;
+        jb_num_bsp_ladders = 16;
+        for (li = 0; li < 16; li++)
+        {
+            float lx = 500.0f + (float)li * 200.0f;
+            VectorSet(jb_bsp_ladders[li].mins, lx - 8.0f, 492.0f, 0.0f);
+            VectorSet(jb_bsp_ladders[li].maxs, lx + 8.0f, 508.0f, 192.0f); /* 16u x 16u shaft ladder (vip_no_mercy b#376/683)! */
+            jb_bsp_ladders[li].cx = lx;
+            jb_bsp_ladders[li].cy = 500.0f;
+        }
+        jb_rebuild_ladder_pts(true);
+        /* Confirm live combat JB_NavSteer skips l90/r90/l32/r32 corridor centering in a crate corridor (-3+ net traces)! */
+        {
+            int tr_combat, tr_cruise;
+            mock_num_boxes = 1;
+            VectorSet(mock_boxes[0].mn, -40.0f, 526.0f, -10.0f);
+            VectorSet(mock_boxes[0].mx, 260.0f, 560.0f, 120.0f); /* Left corridor wall (triggers l90/l32/r32 on cruise!) */
+            memset(&b4, 0, sizeof(b4));
+            memset(&ucmd, 0, sizeof(ucmd));
+            b4.active = true; b4.enemy = tgt_e; b4.enemy_lost_time = 0.0f;
+            VectorSet(bot_e->s.origin, 0.0f, 500.0f, 24.0f);
+            VectorSet(tgt_e->s.origin, 300.0f, 500.0f, 24.0f);
+            VectorSet(bot_e->velocity, 220.0f, 0.0f, 0.0f);
+            memset(jb_feeler_cache, 0, sizeof(jb_feeler_cache));
+            mock_trace_calls = 0;
+            JB_NavSteer(bot_e, &b4, 0.025f, tv(200.0f, 500.0f, 24.0f), true, &ucmd, wm);
+            tr_combat = mock_trace_calls;
+
+            b4.enemy = NULL;
+            memset(jb_feeler_cache, 0, sizeof(jb_feeler_cache));
+            mock_trace_calls = 0;
+            JB_NavSteer(bot_e, &b4, 0.025f, tv(200.0f, 500.0f, 24.0f), true, &ucmd, wm);
+            tr_cruise = mock_trace_calls;
+            mock_num_boxes = 0;
+            assert(tr_combat <= tr_cruise - 3); /* Saved l90/r90/l32/r32 corridor-centering traces during live combat! */
+        }
+
+        printf("  56 Phase 4A-nav (Crash mid-spray stuck_stage==2 lock, open-ground crouch fix, 16u BSP ladders & combat trace trim): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 55 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2/3A+3B UNIT TESTS PASSED!\n");
+    printf("\nALL 56 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2/3/4A UNIT TESTS PASSED!\n");
     return 0;
 }

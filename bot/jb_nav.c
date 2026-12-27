@@ -583,6 +583,7 @@ static qboolean jb_can_jump_up_ledge(const vec3_t lo, const vec3_t hi, edict_t *
 static qboolean jb_water_find_surface_z(const vec3_t pos, float *water_z_out);
 static void jb_nav_bridge_water_shafts(void);
 static void jb_nav_bridge_unlinked_ladders(void);
+static void jb_nav_bridge_bsp_ladders(void);
 
 /* =========================================================================
  * Angle & Math Helpers
@@ -8876,12 +8877,30 @@ static void jb_nav_bridge_disconnected_objectives(int *out_edges)
         int crash_sp = -1, gang_sp = -1;
         for (i = 0; i < jb_nav.num_cr_bomb_sites && nkeys < 24; i++)
         {
-            if (jb_nav.cr_bomb_sites[i].node >= 0)
+            if (jb_nav.cr_bomb_sites[i].enclosed && jb_nav.cr_bomb_sites[i].num_entries > 0)
+            {
+                int k;
+                for (k = 0; k < jb_nav.cr_bomb_sites[i].num_entries && k < 2 && nkeys < 24; k++)
+                {
+                    if (jb_nav.cr_bomb_sites[i].entry_node[k] >= 0)
+                        keys[nkeys++] = jb_nav.cr_bomb_sites[i].entry_node[k];
+                }
+            }
+            else if (jb_nav.cr_bomb_sites[i].node >= 0)
                 keys[nkeys++] = jb_nav.cr_bomb_sites[i].node;
         }
         for (i = 0; i < jb_nav.num_cr_vip_zones && nkeys < 24; i++)
         {
-            if (jb_nav.cr_vip_zones[i].node >= 0)
+            if (jb_nav.cr_vip_zones[i].enclosed && jb_nav.cr_vip_zones[i].num_entries > 0)
+            {
+                int k;
+                for (k = 0; k < jb_nav.cr_vip_zones[i].num_entries && k < 2 && nkeys < 24; k++)
+                {
+                    if (jb_nav.cr_vip_zones[i].entry_node[k] >= 0)
+                        keys[nkeys++] = jb_nav.cr_vip_zones[i].entry_node[k];
+                }
+            }
+            else if (jb_nav.cr_vip_zones[i].node >= 0)
                 keys[nkeys++] = jb_nav.cr_vip_zones[i].node;
         }
         for (i = 0; i < jb_nav.num_cr_unlocks && nkeys < 20; i++)
@@ -9111,20 +9130,55 @@ static void jb_nav_seed_day0_skeleton(void)
     }
 
 #ifdef JB_MOD_CRASH
-    /* D2. Crash Squad objective landmarks (trigger_bomb, trigger_vip, trigger_unlock) */
+    /* D2. Crash Squad objective landmarks (trigger_bomb, trigger_vip, trigger_unlock).
+     *     For enclosed sites (e.g. vip_no_mercy helicopter), ALWAYS seed & bind exterior doorway
+     *     entry_pos[k] -> entry_node[k] and point site->node at the exterior portal (NEVER inside
+     *     a sealed hull, which left entry_node==-1 and disabled A* on Day-0!) */
     for (i = 0; i < jb_nav.num_cr_bomb_sites; i++)
     {
-        int nn = jb_seed_add_floor_node(jb_nav.cr_bomb_sites[i].center, JB_NODE_ITEM, 64.0f);
-        if (nn < 0) nn = JB_NavFindNearestNode(jb_nav.cr_bomb_sites[i].center, 128.0f, false, NULL);
-        if (nn < 0) nn = jb_nav_add_node(jb_nav.cr_bomb_sites[i].center, JB_NODE_ITEM, JB_NF_VERIFIED);
-        jb_nav.cr_bomb_sites[i].node = nn;
+        int k, best_en = -1;
+        for (k = 0; k < jb_nav.cr_bomb_sites[i].num_entries; k++)
+        {
+            int en = jb_seed_add_floor_node(jb_nav.cr_bomb_sites[i].entry_pos[k], JB_NODE_ITEM, 48.0f);
+            if (en < 0) en = JB_NavFindNearestNode(jb_nav.cr_bomb_sites[i].entry_pos[k], 160.0f, false, NULL);
+            if (en < 0) en = jb_nav_add_node(jb_nav.cr_bomb_sites[i].entry_pos[k], JB_NODE_ITEM, JB_NF_VERIFIED);
+            jb_nav.cr_bomb_sites[i].entry_node[k] = en;
+            if (best_en < 0 && en >= 0) best_en = en;
+        }
+        if (jb_nav.cr_bomb_sites[i].enclosed && best_en >= 0)
+        {
+            jb_nav.cr_bomb_sites[i].node = best_en;
+        }
+        else
+        {
+            int nn = jb_seed_add_floor_node(jb_nav.cr_bomb_sites[i].center, JB_NODE_ITEM, 64.0f);
+            if (nn < 0) nn = JB_NavFindNearestNode(jb_nav.cr_bomb_sites[i].center, 128.0f, false, NULL);
+            if (nn < 0) nn = jb_nav_add_node(jb_nav.cr_bomb_sites[i].center, JB_NODE_ITEM, JB_NF_VERIFIED);
+            jb_nav.cr_bomb_sites[i].node = nn;
+        }
     }
     for (i = 0; i < jb_nav.num_cr_vip_zones; i++)
     {
-        int nn = jb_seed_add_floor_node(jb_nav.cr_vip_zones[i].center, JB_NODE_ITEM, 64.0f);
-        if (nn < 0) nn = JB_NavFindNearestNode(jb_nav.cr_vip_zones[i].center, 128.0f, false, NULL);
-        if (nn < 0) nn = jb_nav_add_node(jb_nav.cr_vip_zones[i].center, JB_NODE_ITEM, JB_NF_VERIFIED);
-        jb_nav.cr_vip_zones[i].node = nn;
+        int k, best_en = -1;
+        for (k = 0; k < jb_nav.cr_vip_zones[i].num_entries; k++)
+        {
+            int en = jb_seed_add_floor_node(jb_nav.cr_vip_zones[i].entry_pos[k], JB_NODE_ITEM, 48.0f);
+            if (en < 0) en = JB_NavFindNearestNode(jb_nav.cr_vip_zones[i].entry_pos[k], 160.0f, false, NULL);
+            if (en < 0) en = jb_nav_add_node(jb_nav.cr_vip_zones[i].entry_pos[k], JB_NODE_ITEM, JB_NF_VERIFIED);
+            jb_nav.cr_vip_zones[i].entry_node[k] = en;
+            if (best_en < 0 && en >= 0) best_en = en;
+        }
+        if (jb_nav.cr_vip_zones[i].enclosed && best_en >= 0)
+        {
+            jb_nav.cr_vip_zones[i].node = best_en;
+        }
+        else
+        {
+            int nn = jb_seed_add_floor_node(jb_nav.cr_vip_zones[i].center, JB_NODE_ITEM, 64.0f);
+            if (nn < 0) nn = JB_NavFindNearestNode(jb_nav.cr_vip_zones[i].center, 128.0f, false, NULL);
+            if (nn < 0) nn = jb_nav_add_node(jb_nav.cr_vip_zones[i].center, JB_NODE_ITEM, JB_NF_VERIFIED);
+            jb_nav.cr_vip_zones[i].node = nn;
+        }
     }
     for (i = 0; i < jb_nav.num_cr_unlocks; i++)
     {
@@ -9371,10 +9425,13 @@ static void jb_nav_seed_day0_skeleton(void)
         }
     }
 
-    /* G2. Discover vertical water shafts & open-front/roof-edge ladders BEFORE Step H so elevated
-     *     waterfalls/aqueducts and ladder-only roofs are already linked into the main graph! */
+    /* G2. Discover vertical water shafts & ALL BSP/open-front ladders BEFORE Step H so elevated
+     *     waterfalls/aqueducts and ladder-only roofs/subways (e.g. vip_no_mercy) are linked BEFORE A* bridging! */
     jb_nav_bridge_water_shafts();
-    jb_nav_bridge_unlinked_ladders();
+    if (jb_bsp_ladders_valid)
+        jb_nav_bridge_bsp_ladders();
+    else
+        jb_nav_bridge_unlinked_ladders();
 
     /* H. Bounded 3D walkable gi.trace BFS/A* bridging disconnected Bagman objectives on nav-less maps
      *    (empty switchback stairwells, Floor-3 vault hallways, 900u empty main streets on team_sr / team_rc!) */
@@ -11150,8 +11207,8 @@ static int jb_bridge_ladder_from_hit(int src_node, const vec3_t raw_hit_p, const
             break;
     }
     t_mid = 0.5f * (t_min + t_max);
-    if ((t_max - t_min) < 18.0f)
-        return 0; /* Reject thin 8..12u ladder brush side-edges; bridge ONLY the true >=20u front rung face! */
+    if ((t_max - t_min) < 14.0f)
+        return 0; /* Reject thin 6..10u ladder brush side-edges; bridge real >=16u shaft/rung faces (e.g. vip_no_mercy b#376/b#683)! */
     {
         trace_t ctr = gi.trace(tv(raw_hit_p[0] + tang[0] * t_mid + nrm[0] * 24.0f,
                                   raw_hit_p[1] + tang[1] * t_mid + nrm[1] * 24.0f, raw_hit_p[2]),
@@ -11292,6 +11349,50 @@ static int jb_bridge_ladder_from_hit(int src_node, const vec3_t raw_hit_p, const
                 l_st++;
             }
         }
+        /* If bottom landing sits in an entity-sparse subway/basement (e.g. Day-0 vip_no_mercy b#934/b#962/b#966),
+         * bridge via <=320u breadcrumbs to the nearest same-floor node up to 1250u! */
+        if (b_st == 0)
+        {
+            int best_far = -1;
+            float best_fd = 1250.0f;
+            for (ni = 0; ni < jb_nav.num_nodes; ni++)
+            {
+                float fd;
+                if (ni == nl || ni == nt || ni == nb || jb_nav.nodes[ni].type == JB_NODE_AIR)
+                    continue;
+                if (fabsf(jb_nav.nodes[ni].origin[2] - p_bot[2]) > 48.0f)
+                    continue;
+                fd = jb_dist2d(jb_nav.nodes[ni].origin, p_bot);
+                if (fd < best_fd && jb_skeleton_edge_clear(p_bot, jb_nav.nodes[ni].origin))
+                {
+                    best_fd = fd;
+                    best_far = ni;
+                }
+            }
+            if (best_far >= 0)
+            {
+                int segs = (int)(best_fd / 320.0f) + 1;
+                int prev_id = nb, s;
+                if (segs > 4) segs = 4;
+                for (s = 1; s < segs; s++)
+                {
+                    float t_s = (float)s / (float)segs;
+                    vec3_t mp;
+                    int mid_id;
+                    mp[0] = p_bot[0] + t_s * (jb_nav.nodes[best_far].origin[0] - p_bot[0]);
+                    mp[1] = p_bot[1] + t_s * (jb_nav.nodes[best_far].origin[1] - p_bot[1]);
+                    mp[2] = p_bot[2] + t_s * (jb_nav.nodes[best_far].origin[2] - p_bot[2]);
+                    mid_id = jb_nav_add_node(mp, JB_NODE_WALK, JB_NF_VERIFIED);
+                    if (mid_id < 0)
+                        break;
+                    jb_nav_add_edge(prev_id, mid_id, JB_EDGE_WALK, false);
+                    jb_nav_add_edge(mid_id, prev_id, JB_EDGE_WALK, false);
+                    prev_id = mid_id;
+                }
+                jb_nav_add_edge(prev_id, best_far, JB_EDGE_WALK, false);
+                jb_nav_add_edge(best_far, prev_id, JB_EDGE_WALK, false);
+            }
+        }
         /* If upper landing sits on an unexplored open street/balcony (e.g. vip_no_mercy b#962/b#966
          * south street where nearest .jbk node is 695-1062u away!), bridge via <=320u breadcrumbs! */
         if (l_st == 0)
@@ -11348,7 +11449,7 @@ static void jb_nav_bridge_bsp_ladders(void)
     if (!jb_bsp_ladders_valid || jb_num_bsp_ladders <= 0 || !jb_nav.nodes || jb_nav.num_nodes <= 1)
         return;
 
-    for (li = 0; li < jb_num_bsp_ladders && added < 64; li++)
+    for (li = 0; li < jb_num_bsp_ladders && added < 256; li++)
     {
         const jb_bsp_ladder_t *bl = &jb_bsp_ladders[li];
         float dx = bl->maxs[0] - bl->mins[0];
@@ -11604,6 +11705,10 @@ void JB_NavLevelInit(const char *mapname)
     JB_NavLinkLiveItems();
     JB_CrashLevelInit();
 
+    /* Read exact BSP CONTENTS_LADDER brush columns BEFORE Day-0 skeleton so Step H bridges
+     * ALL real map ladders (e.g. vip_no_mercy 16 subway/spawn/roof ladders) on Day-0 too! */
+    jb_nav_scan_bsp_ladders(jb_nav.mapname);
+
     /* Build Day-0 multi-floor BSP entity skeleton on nav-less maps (!loaded_nod && !had_jbk) */
     if (!had_jbk && !jb_nav.loaded_nod)
     {
@@ -11653,11 +11758,10 @@ void JB_NavLevelInit(const char *mapname)
     /* Optional per-map demo-seeded trick-jump shortcuts (never required; deduplicated if already in .jbk) */
     jb_nav_load_jbt_tricks(jb_nav.mapname);
 
-    /* Read exact BSP CONTENTS_LADDER brush columns once per load (0 traces, <0.2ms!) and bridge any
-     * unlinked ladders (skips brute-force Pass A/B raycast sweeps whenever BSP brush lump is available!). */
+    /* Bridge any still-unlinked BSP CONTENTS_LADDER brush columns (0-trace no-op if already bridged
+     * in Day-0 skeleton; skips brute-force Pass A/B raycast sweeps whenever BSP brush lump is available!). */
     {
         qboolean ladders_scanned = (had_jbk && jb_nav.has_v8_bridged) ? true : false;
-        jb_nav_scan_bsp_ladders(jb_nav.mapname);
         if (jb_bsp_ladders_valid)
         {
             jb_nav_bridge_bsp_ladders();
@@ -12194,7 +12298,7 @@ static qboolean jb_can_walk_stairs_between(const vec3_t a, const vec3_t b, edict
         for (ci = 0; ci < JB_STAIR_CACHE_SIZE; ci++)
         {
             const jb_stair_cache_t *sc = &jb_stair_cache[ci];
-            if (sc->valid && level.time >= sc->time && (level.time - sc->time) < 0.25f &&
+            if (sc->valid && level.time >= sc->time && (level.time - sc->time) < 0.32f &&
                 sc->ax == qax && sc->ay == qay && sc->az == qaz &&
                 sc->bx == qbx && sc->by == qby && sc->bz == qbz)
             {
@@ -15781,13 +15885,22 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                 else
                 {
                     b->crouch_until = 0.0f;
-                    if (slot >= 0 && ent->groundentity)
+                    if (slot >= 0 && ent->groundentity
+#ifdef JB_MOD_CRASH
+                        && !(b->enemy && b->enemy->inuse && b->enemy_lost_time <= 0.0f && b->stuck_accum < 2.20f)
+#endif
+                       )
                         jb_escape_jump_until[slot] = level.time + 0.35f;
                 }
             }
-            else
+            else if (!in_water && jb_probe_needs_crouch(ent, wish_yaw, 56.0f, NULL))
             {
                 b->crouch_until = level.time + 0.45f;
+            }
+            else
+            {
+                /* Never blind-crouch 450 ms on open ground while moving (team_stack Bagman 408 ms crouch fix!) */
+                b->crouch_until = 0.0f;
             }
             jb_pick_escape_heading(ent, b, wish_yaw, hover_wedged ? 1.25f : 1.00f, false);
             if (slot >= 0) jb_hover_ref_time[slot] = 0.0f;
@@ -16197,6 +16310,25 @@ static qboolean jb_crash_block_edge_jump(qboolean is_trick_edge, qboolean is_man
         return false;
     return (jb_dist3d(bot_ent->s.origin, b->enemy->s.origin) <= 650.0f) ? true : false;
 }
+
+/* Phase 4A P4-0b: Block Crash mid-spray jumps even when brief doorframe/teammate bumps hit
+ * stuck_stage == 2, unless truly pinned immobile for stuck_accum >= 2.20f! */
+static qboolean jb_crash_mid_spray_no_jump(const edict_t *bot_ent, const jb_bot_t *b,
+                                           const usercmd_t *ucmd, qboolean on_ladder,
+                                           qboolean is_mandatory_portal)
+{
+    if (on_ladder || is_mandatory_portal || !bot_ent || !b || bot_ent->waterlevel > 0)
+        return false;
+    if (!b->enemy || !b->enemy->inuse || b->enemy_lost_time > 0.0f)
+        return false;
+    if (b->stuck_accum >= 2.20f)
+        return false;
+    if ((ucmd && (ucmd->buttons & BUTTON_ATTACK)) ||
+        (b->enemy_seen_time > 0.0f && level.time >= b->enemy_seen_time &&
+         (level.time - b->enemy_seen_time) < 0.35f))
+        return true;
+    return false;
+}
 #endif
 
 void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qboolean has_target, usercmd_t *ucmd, vec3_t wish_move_out)
@@ -16358,9 +16490,10 @@ void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qb
 
 #ifdef JB_MOD_CRASH
     /* Airtight Crash combat jump suppression: suppress random feeler/strafe hops whenever an enemy
-     * is actively visible OR recently lost (<1.2s) — never locking out jumps on stale out-of-sight
-     * b->enemy pointers or explicit graph JB_EDGE_JUMP / mandatory objective portal vaults! */
-    if (!on_ladder && bot_ent->waterlevel == 0 && b->stuck_stage < 2 && !cr_mandatory_portal)
+     * is actively visible OR recently lost (<1.2s); Phase 4A P4-0b ALSO suppresses stuck_stage==2
+     * jumps during active live-LOS firefights unless truly pinned (stuck_accum >= 2.20f)! */
+    if (!on_ladder && bot_ent->waterlevel == 0 && !cr_mandatory_portal &&
+        (b->stuck_stage < 2 || jb_crash_mid_spray_no_jump(bot_ent, b, ucmd, on_ladder, cr_mandatory_portal)))
     {
         if ((b->enemy != NULL && (b->enemy_lost_time <= 0.0f || (level.time - b->enemy_lost_time) < 1.2f)) ||
             (b->enemy_lost_time > 0.0f && (level.time - b->enemy_lost_time) < 1.2f) ||
@@ -17660,7 +17793,8 @@ skip_water_exit_ctrl:
                  * Safety belt for ordinary JB_EDGE_JUMP: never demote or cancel protected JB_EDGE_TRICK! */
                 qboolean skip_stair_jump = false;
 #ifdef JB_MOD_CRASH
-                if (jb_crash_block_edge_jump(is_trick_edge, cr_mandatory_portal, bot_ent, b))
+                if (jb_crash_block_edge_jump(is_trick_edge, cr_mandatory_portal, bot_ent, b) ||
+                    (!is_trick_edge && jb_crash_mid_spray_no_jump(bot_ent, b, ucmd, on_ladder, cr_mandatory_portal)))
                 {
                     skip_stair_jump = true;
                     approach_takeoff = false;
@@ -18640,8 +18774,8 @@ skip_water_exit_ctrl:
                                    bot_ent->velocity[1] * bot_ent->velocity[1]);
             qboolean clean_cruise = (fc->center_ok && spd2d_fc > 150.0f && !cur_w && !cur_d &&
                                      !jb_near_any_door_or_mover(bot_ent->s.origin, 96.0f)) ? true : false;
-            float max_age = clean_cruise ? 0.15f : (fc->center_ok ? 0.125f : 0.095f);
-            float max_move = clean_cruise ? 44.0f : (fc->center_ok ? 36.0f : 24.0f);
+            float max_age = clean_cruise ? 0.175f : (fc->center_ok ? 0.125f : 0.095f);
+            float max_move = clean_cruise ? 48.0f : (fc->center_ok ? 36.0f : 24.0f);
             if (jb_num_hurt_boxes > 0 && max_move > 34.0f)
             {
                 int hi;
@@ -19290,8 +19424,10 @@ skip_water_exit_ctrl:
     }
 
     /* Corridor centering & lateral wall-clearance repulsion (ONLY when cruising down open corridor,
-     * ONLY affects wish_dir -> sidemove/forwardmove, NEVER touches b->ideal_angles! Reuses cached push on 40 Hz hit!) */
-    if (center_ok && !force_ledge_jump && !approach_takeoff)
+     * skipped during live unobstructed firefights where combat strafe overrides wish_dir anyway ->
+     * saves 8-16 tr/t on action-heavy team_stack!) */
+    if (center_ok && !force_ledge_jump && !approach_takeoff &&
+        !(b->enemy && b->enemy_lost_time <= 0.0f))
     {
         float push = 0.0f;
         if (used_feeler_cache)
@@ -19456,7 +19592,10 @@ skip_water_exit_ctrl:
         }
         if (need_crouch_pass)
         {
-            b->crouch_until = level.time + 0.35f;
+            qboolean live_combat_crouch = (b->enemy && b->enemy->inuse && b->enemy_lost_time <= 0.0f) ? true : false;
+            float chold = live_combat_crouch ? 0.16f : 0.35f;
+            if (b->crouch_until < level.time + chold)
+                b->crouch_until = level.time + chold;
             want_jump = false;
             force_ledge_jump = false;
             if (can_use_feeler_cache && !escaping && bot_slot >= 0)
