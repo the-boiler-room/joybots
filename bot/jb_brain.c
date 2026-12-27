@@ -5,9 +5,48 @@
  */
 
 #include "jb_bot.h"
+#include "jb_nav.h"
 #include "../g_func.h"
 #include <math.h>
 #include <string.h>
+
+extern qboolean JB_CombatGetAcousticPortal(int slot, vec3_t out_pos, float *out_age);
+extern qboolean JB_SquadGetDelayedLKP(int team, const vec3_t near_pos, float max_dist, vec3_t out_pos, float *out_age);
+
+/* Phase 3 file-scoped state & cvar gates (zero jb_bot_t/ABI changes!) */
+static cvar_t *jb_br_ai_squad = NULL;
+static cvar_t *jb_br_ai_micro = NULL;
+static float   jb_canal_eval_next[MAX_CLIENTS];
+static int     jb_last_traffic_node[MAX_CLIENTS];
+static float   jb_still_pause_until[MAX_CLIENTS];
+static float   jb_still_pause_cd[MAX_CLIENTS];
+static float   jb_bm_sq_last_update[3];
+static int     jb_bm_sq_raiders[3][2];
+static int     jb_bm_sq_num_raiders[3];
+
+static qboolean jb_br_cvar_on(cvar_t **slot, const char *name)
+{
+    if (!*slot && gi.cvar)
+        *slot = gi.cvar((char *)name, "1", 0);
+    return (!*slot || (*slot)->value != 0.0f) ? true : false;
+}
+
+void JB_BrainLevelReset(void)
+{
+    int i;
+    memset(jb_canal_eval_next, 0, sizeof(jb_canal_eval_next));
+    memset(jb_still_pause_until, 0, sizeof(jb_still_pause_until));
+    memset(jb_still_pause_cd, 0, sizeof(jb_still_pause_cd));
+    memset(jb_bm_sq_last_update, 0, sizeof(jb_bm_sq_last_update));
+    memset(jb_bm_sq_num_raiders, 0, sizeof(jb_bm_sq_num_raiders));
+    for (i = 0; i < 3; i++)
+    {
+        jb_bm_sq_raiders[i][0] = -1;
+        jb_bm_sq_raiders[i][1] = -1;
+    }
+    for (i = 0; i < MAX_CLIENTS; i++)
+        jb_last_traffic_node[i] = -1;
+}
 
 /* =========================================================================
  * Inventory & State Queries (exact MonkeyMod 2.0 semantics)
@@ -281,6 +320,75 @@ int JB_BotTotalCash(const edict_t *ent)
     if (!ent || !ent->client)
         return 0;
     return ent->client->pers.currentcash + ent->client->pers.bagcash;
+}
+
+/* Phase 3 jb_ai_squad: 4 Hz Bagman/Xmas 2-Man Coordinated Safe-Raid Board (0 runtime traces!) */
+static int jb_squad_get_bagman_role(const edict_t *ent, vec3_t out_partner_pos)
+{
+    int team, enemy_team, my_slot, mc, i;
+
+    if (!jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad") || !ent || !ent->client || !g_edicts)
+        return 0;
+    team = ent->client->pers.team;
+    if (team != 1 && team != 2)
+        return 0;
+    enemy_team = (team == 1) ? 2 : 1;
+    my_slot = (int)(ent - g_edicts - 1);
+    if (my_slot < 0 || my_slot >= MAX_CLIENTS)
+        return 0;
+
+    if (jb_bm_sq_last_update[team] > level.time || (level.time - jb_bm_sq_last_update[team]) >= 0.25f)
+    {
+        float best_sc[2] = { -1e9f, -1e9f };
+        jb_bm_sq_last_update[team] = level.time;
+        jb_bm_sq_raiders[team][0] = -1;
+        jb_bm_sq_raiders[team][1] = -1;
+        jb_bm_sq_num_raiders[team] = 0;
+
+        if (jb_nav.has_safe[enemy_team] && team_cash[enemy_team] >= 35)
+        {
+            mc = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+            if (mc > MAX_CLIENTS) mc = MAX_CLIENTS;
+            for (i = 0; i < mc; i++)
+            {
+                edict_t *e = g_edicts + 1 + i;
+                jb_bot_t *ob = &jb_bots[i];
+                float d, sc;
+                if (!ob->active || !JB_ModIsPlayerAlive(e) || e->client->pers.team != team)
+                    continue;
+                if (e->health < 48 || e->client->pers.bagcash > 0 || e->client->pers.currentcash >= 135)
+                    continue;
+                if (!JB_BotHasRealWeapon(e))
+                    continue;
+                d = VectorDistance(e->s.origin, jb_nav.safe_pos[enemy_team]);
+                sc = ob->profile.bm_raid_drive * 220.0f - d * 0.08f + (JB_BotHasHMG(e) ? 35.0f : 0.0f);
+                if (sc > best_sc[0])
+                {
+                    best_sc[1] = best_sc[0];
+                    jb_bm_sq_raiders[team][1] = jb_bm_sq_raiders[team][0];
+                    best_sc[0] = sc;
+                    jb_bm_sq_raiders[team][0] = i;
+                }
+                else if (sc > best_sc[1])
+                {
+                    best_sc[1] = sc;
+                    jb_bm_sq_raiders[team][1] = i;
+                }
+            }
+            if (jb_bm_sq_raiders[team][0] >= 0) jb_bm_sq_num_raiders[team]++;
+            if (jb_bm_sq_raiders[team][1] >= 0) jb_bm_sq_num_raiders[team]++;
+        }
+    }
+
+    if (jb_bm_sq_num_raiders[team] >= 1 &&
+        (my_slot == jb_bm_sq_raiders[team][0] || my_slot == jb_bm_sq_raiders[team][1]))
+    {
+        int partner = (my_slot == jb_bm_sq_raiders[team][0]) ? jb_bm_sq_raiders[team][1] : jb_bm_sq_raiders[team][0];
+        if (out_partner_pos && partner >= 0 && partner < MAX_CLIENTS)
+            VectorCopy((g_edicts + 1 + partner)->s.origin, out_partner_pos);
+        return (partner >= 0) ? 2 : 1; /* 2 = paired 2-man raid, 1 = solo raider */
+    }
+    return 0;
 }
 
 static qboolean jb_is_dropped_raided_bag(const edict_t *e)
@@ -847,6 +955,34 @@ static qboolean jb_pick_safe_guard_pos(edict_t *bot_ent, jb_bot_t *b, int team, 
     if (!jb_nav.has_safe[team])
         return false;
     VectorCopy(jb_nav.safe_pos[team], safe_p);
+
+    /* Phase 3 jb_ai_squad: O(1) 50-130 deg crossfire overwatch node around friendly safe (0 runtime traces!) */
+    if (!has_crusher && jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad") && g_edicts)
+    {
+        vec3_t ally_p, cf_pos;
+        qboolean has_ally = false;
+        int ai, mc_a = maxclients ? (int)maxclients->value : 0;
+        if (mc_a > MAX_CLIENTS) mc_a = MAX_CLIENTS;
+        for (ai = 0; ai < mc_a; ai++)
+        {
+            edict_t *ae = g_edicts + 1 + ai;
+            if (ae == bot_ent || !JB_ModIsPlayerAlive(ae) || ae->client->pers.team != team)
+                continue;
+            if (VectorDistance(ae->s.origin, safe_p) < 620.0f)
+            {
+                VectorCopy(ae->s.origin, ally_p);
+                has_ally = true;
+                break;
+            }
+        }
+        if (JB_NavPickCrossfireNode(safe_p, ally_p, has_ally ? 1 : 0, cf_pos) >= 0 &&
+            !JB_NavIsGoalBlacklisted(b, -1, NULL, cf_pos) &&
+            VectorDistance(cf_pos, bot_ent->s.origin) >= 180.0f)
+        {
+            VectorCopy(cf_pos, out_pos);
+            return true;
+        }
+    }
     VectorSet(view_ang, 0.0f, b->cur_angles[YAW], 0.0f);
     AngleVectors(view_ang, cur_fwd, NULL, NULL);
     cur_fwd[2] = 0.0f;
@@ -2001,6 +2137,15 @@ static void jb_evaluate_goals(edict_t *bot_ent, jb_bot_t *b)
                 if (has_hmg) raid_sc += 42.0f;
                 if (hp >= 50 && cur_cash < 120 && bag_cash == 0)
                     raid_sc += 72.0f;
+                /* Phase 3 jb_ai_squad: 2-man coordinated Bagman/Xmas safe-raid push! */
+                if (jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad"))
+                {
+                    int sq_role = jb_squad_get_bagman_role(bot_ent, NULL);
+                    if (sq_role >= 2)
+                        raid_sc += 85.0f;
+                    else if (sq_role == 1)
+                        raid_sc += 45.0f;
+                }
 
                 /* Clutch trailing or enemy >= 72% cashlimit -> TEAM-WIDE DESPERATION RAID SURGE (all personalities!) */
                 if (sitrep.desperate_raid_surge)
@@ -2667,7 +2812,8 @@ static void jb_update_gaze(edict_t *bot_ent, jb_bot_t *b, const vec3_t steer_tar
                 VectorSubtract(jb_nav.safe_pos[my_team], bot_ent->s.origin, dir);
                 base_y = vectoyaw(dir);
             }
-            else if (b->threat_time > 0.0f && (level.time - b->threat_time) < 8.0f)
+            else if (b->threat_time > 0.0f && (level.time - b->threat_time) < 8.0f &&
+                     level.time >= b->hurt_react_until)
             {
                 VectorSubtract(b->threat_pos, bot_ent->s.origin, dir);
                 base_y = vectoyaw(dir);
@@ -2791,11 +2937,26 @@ static void jb_update_gaze(edict_t *bot_ent, jb_bot_t *b, const vec3_t steer_tar
             cue_age = level.time - jb_nav.safe_raid_time[my_team];
             has_cue = true;
         }
-        else if (b->threat_time > 0.0f && (level.time - b->threat_time) < 3.5f)
+        else if (level.time >= b->hurt_react_until)
         {
-            VectorCopy(b->threat_pos, cue_pos);
-            cue_age = level.time - b->threat_time;
-            has_cue = true;
+            /* P3-0a: Strictly gate ALL threat/acoustic/LKP gaze behind hurt_react_until (fixes 62-88 ms DM turns!).
+             * Phase 3 jb_ai_acoustics: prefer verified-visible corner/doorway portal over occluded sound_pos! */
+            int gslot = (bot_ent && g_edicts) ? (int)(bot_ent - g_edicts - 1) : -1;
+            if (JB_CombatGetAcousticPortal(gslot, cue_pos, &cue_age))
+            {
+                has_cue = true;
+            }
+            else if (b->threat_time > 0.0f && (level.time - b->threat_time) < 3.5f)
+            {
+                VectorCopy(b->threat_pos, cue_pos);
+                cue_age = level.time - b->threat_time;
+                has_cue = true;
+            }
+            else if ((my_team == 1 || my_team == 2) &&
+                     JB_SquadGetDelayedLKP(my_team, bot_ent->s.origin, 680.0f, cue_pos, &cue_age))
+            {
+                has_cue = true;
+            }
         }
 
         if (has_cue)
@@ -4610,15 +4771,28 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
 
         if ((bot_ent->waterlevel == 0 || shallow_standing) && bot_ent->groundentity && !b->water_escape_active)
         {
+            int wslot = (bot_ent && g_edicts) ? (int)(bot_ent - g_edicts - 1) : -1;
             b->water_exit_idx = -1;
             b->water_exit_lock_until = 0.0f;
             b->water_exit_start_time = 0.0f;
+            if (wslot >= 0 && wslot < MAX_CLIENTS)
+                jb_canal_eval_next[wslot] = 0.0f;
         }
+        /* P3-0b: Throttle deep-water/canal exit scans & A* to 4 Hz (0.25s) per bot + use cached JB_NavNodeIsWater()
+         * (eliminates team_rival@40Hz 182->420/t gi.pointcontents + 40Hz A* storm = -0.31 ms!) */
         if (in_deep_water && !b->water_escape_active && jb_nav.nodes)
         {
+            int wslot = (bot_ent && g_edicts) ? (int)(bot_ent - g_edicts - 1) : -1;
+            qboolean canal_eval_ready = (wslot < 0 || wslot >= MAX_CLIENTS ||
+                                         jb_canal_eval_next[wslot] > level.time ||
+                                         level.time >= jb_canal_eval_next[wslot]) ? true : false;
+            if (canal_eval_ready)
+            {
             qboolean fetching_water_goal = false;
             qboolean path_already_exits = false;
             qboolean low_air = (bot_ent->air_finished > 0.0f && bot_ent->air_finished < level.time + 5.0f) ? true : false;
+            if (wslot >= 0 && wslot < MAX_CLIENTS)
+                jb_canal_eval_next[wslot] = level.time + 0.25f;
 
             if ((b->goal_type == JB_GOAL_ITEM || b->goal_type == JB_GOAL_BM_CASH_DROP) &&
                 !low_air &&
@@ -4688,6 +4862,11 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                     }
                     b->water_exit_lock_until = level.time + 4.0f;
                 }
+                else
+                {
+                    /* Back off 0.25s when no water exit is currently selectable (prevents 40 Hz re-scan!) */
+                    b->water_exit_lock_until = level.time + 0.25f;
+                }
             }
             if (b->water_exit_idx >= 0 && b->water_exit_idx < jb_nav.num_water_exits)
             {
@@ -4727,7 +4906,7 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                         /* Never overwrite a valid path with a wall/glass-penetrating water_exit fallback! */
                         b->water_exit_taboo_until[b->water_exit_idx] = level.time + 8.0f;
                         b->water_exit_idx = -1;
-                        b->water_exit_lock_until = 0.0f;
+                        b->water_exit_lock_until = level.time + 0.25f;
                         b->water_exit_start_time = 0.0f;
                     }
                     else
@@ -4760,7 +4939,7 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 int k, has_exit_soon = 0;
                 int max_chk = b->path_idx + 4;
                 if (max_chk > b->path_len) max_chk = b->path_len;
-                if (jb_nav.nodes[cur_wp].type != JB_NODE_WATER &&
+                if (!JB_NavNodeIsWater(cur_wp) &&
                     JB_NavCanWaterJumpBetween(bot_ent->s.origin, jb_nav.nodes[cur_wp].origin, 230.0f))
                 {
                     has_exit_soon = 1;
@@ -4779,9 +4958,8 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                     {
                         int prev_k = b->path[k - 1];
                         if (prev_k >= 0 && prev_k < jb_nav.num_nodes &&
-                            (jb_nav.nodes[prev_k].type == JB_NODE_WATER ||
-                             (gi.pointcontents(jb_nav.nodes[prev_k].origin) & MASK_WATER)) &&
-                            jb_nav.nodes[nk].type != JB_NODE_WATER &&
+                            JB_NavNodeIsWater(prev_k) &&
+                            !JB_NavNodeIsWater(nk) &&
                             (JB_NavCanWaterJumpBetween(jb_nav.nodes[prev_k].origin, jb_nav.nodes[nk].origin, 240.0f) ||
                              jb_nav.nodes[nk].origin[2] < jb_nav.nodes[prev_k].origin[2] - 24.0f))
                         {
@@ -4791,7 +4969,7 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                     }
                 }
                 if (!has_exit_soon &&
-                    (jb_nav.nodes[cur_wp].type != JB_NODE_WATER ||
+                    (!JB_NavNodeIsWater(cur_wp) ||
                      jb_nav.nodes[cur_wp].origin[2] > bot_ent->s.origin[2] + 24.0f))
                 {
                     need_canal_exit = true;
@@ -4874,34 +5052,34 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
             }
             else
             {
-                /* No ladder in this water basin (e.g. team_combat): route to nearest verified water-jump bank! */
+                /* No ladder in this water basin (e.g. team_combat): route to nearest verified water-jump bank
+                 * using cached JB_NavNodeIsWater(li) instead of 344 per-tick gi.pointcontents calls! */
                 int best_direct = -1, best_wsrc = -1, best_wdst = -1;
                 float best_direct_d = 260.0f, best_pair_d = 1200.0f;
                 for (li = 0; li < jb_nav.num_nodes; li++)
                 {
                     jb_node_t *ln = &jb_nav.nodes[li];
                     float ld;
+                    qboolean li_water;
                     if (ln->type == JB_NODE_AIR || ln->type == JB_NODE_LADDER)
                         continue;
                     ld = jb_dist2d_brain(bot_ent->s.origin, ln->origin);
-                    if (ln->type != JB_NODE_WATER && ld < best_direct_d &&
-                        !(gi.pointcontents(ln->origin) & MASK_WATER) &&
+                    li_water = JB_NavNodeIsWater(li);
+                    if (!li_water && ld < best_direct_d &&
                         JB_NavCanWaterJumpBetween(bot_ent->s.origin, ln->origin, 260.0f))
                     {
                         best_direct_d = ld;
                         best_direct = li;
                     }
-                    if ((ln->type == JB_NODE_WATER || (gi.pointcontents(ln->origin) & MASK_WATER)) &&
-                        ld < best_pair_d)
+                    if (li_water && ld < best_pair_d)
                     {
                         int ei;
                         for (ei = 0; ei < ln->num_edges; ei++)
                         {
                             int to = ln->edges[ei].to;
                             if (to >= 0 && to < jb_nav.num_nodes &&
-                                jb_nav.nodes[to].type != JB_NODE_WATER &&
                                 jb_nav.nodes[to].type != JB_NODE_AIR &&
-                                !(gi.pointcontents(jb_nav.nodes[to].origin) & MASK_WATER))
+                                !JB_NavNodeIsWater(to))
                             {
                                 best_pair_d = ld;
                                 best_wsrc = li;
@@ -4942,7 +5120,8 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
             }
         }
         }
-    }
+            }
+        }
     }
 
     /* Bagman crouch-to-scoop & cash-drop empty-floor exit (fixes mid cash-drop 433u/s sawtooth!) */
@@ -5675,7 +5854,8 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
         defender_holding = true;
         ucmd->forwardmove = 0;
         ucmd->sidemove = 0;
-        ucmd->upmove = (b->profile.crouch_rate >= 0.48f) ? -400 : 0;
+        /* P3-0c: Maintain smooth standing/crouched posture across brief contacts instead of crouch-flipping! */
+        ucmd->upmove = (b->profile.crouch_rate >= 0.62f && (level.time - b->enemy_seen_time) > 3.0f) ? -400 : 0;
         b->stuck_ref_time = level.time;
         b->stuck_accum = 0.0f;
         JB_NavResetBoxTrap(b, bot_ent->s.origin);
@@ -6601,15 +6781,59 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
         }
     }
 
-#ifdef JB_MOD_CRASH
-    /* Final Crash combat jump suppression (matches jb_nav.c:15536 cr_combat_no_jump 1:1):
-     * scope b->enemy to active/recent (<1.2s lost) and exempt ONLY active JB_EDGE_JUMP/TRICK launches
-     * & enclosed VIP jump portals (<140u, e.g. vip_no_mercy +41u heli) — NEVER generic PLANT/DEFUSE sites! */
+    /* Phase 3 jb_ai_squad: Mark per-team lane traffic on node transitions (0 traces, <= 1.25x A* lane split!) */
     {
+        int tslot = (bot_ent && g_edicts) ? (int)(bot_ent - g_edicts - 1) : -1;
+        if (tslot >= 0 && tslot < MAX_CLIENTS && b->cur_node >= 0 &&
+            b->cur_node != jb_last_traffic_node[tslot])
+        {
+            jb_last_traffic_node[tslot] = b->cur_node;
+            if (jb_br_cvar_on(&jb_br_ai_squad, "jb_ai_squad") && teamplay && teamplay->value)
+                JB_NavMarkTeamNodeTraffic(bot_ent->client->pers.team, b->cur_node);
+        }
+
+        /* Phase 3 jb_ai_micro: Safe out-of-LOS human listen/typing stillness pauses (0.5-1.1s,
+         * calling JB_NavResetStuckForIntentionalPause so human stillness sits in 4-10% with 0 stuck inflation!) */
+        if (tslot >= 0 && tslot < MAX_CLIENTS && jb_br_cvar_on(&jb_br_ai_micro, "jb_ai_micro") &&
+            !JB_IsExplorePacifist() && !b->enemy && !b->cr_planting && !b->cr_defusing &&
+            bot_ent->groundentity && bot_ent->waterlevel == 0 && b->stuck_stage == 0 &&
+            (level.time - b->enemy_seen_time) > 3.0f && (level.time - b->last_hurt_time) > 3.0f &&
+            bot_ent->client->pers.bagcash == 0 &&
+            b->goal_type != JB_GOAL_RETREAT && b->goal_type != JB_GOAL_CR_DEFUSE &&
+            b->goal_type != JB_GOAL_CR_VIP_ESCAPE && b->goal_type != JB_GOAL_CR_PLANT)
+        {
+            if (jb_still_pause_cd[tslot] <= 0.0f || jb_still_pause_cd[tslot] > level.time + 60.0f)
+                jb_still_pause_cd[tslot] = level.time + 12.0f + random() * 14.0f;
+
+            if (level.time >= jb_still_pause_cd[tslot] &&
+                JB_NavIsSafeCoverStep(bot_ent, bot_ent->s.origin))
+            {
+                qboolean typing_soon = (b->pending_chat_msg[0] && level.time >= b->pending_chat_time - 0.65f) ? true : false;
+                float dur = typing_soon ? (0.45f + random() * 0.35f) : (0.55f + random() * 0.55f);
+                jb_still_pause_until[tslot] = level.time + dur;
+                jb_still_pause_cd[tslot] = jb_still_pause_until[tslot] + 15.0f + random() * 16.0f;
+            }
+            if (level.time < jb_still_pause_until[tslot])
+            {
+                ucmd->forwardmove = 0;
+                ucmd->sidemove = 0;
+                ucmd->upmove = 0;
+                JB_NavResetStuckForIntentionalPause(b, bot_ent);
+            }
+        }
+    }
+
+#ifdef JB_MOD_CRASH
+    /* Final Crash combat jump suppression (matches jb_nav.c d4c29bb 1:1):
+     * block optional non-portal JB_EDGE_JUMP crate hops during live unobstructed firefights (<= 650u),
+     * while keeping JB_EDGE_JUMP out of LOS and at enclosed VIP_ESCAPE portals (< 140u)! */
+    {
+        qboolean cr_live_firefight = (b->enemy != NULL && b->enemy_lost_time <= 0.0f &&
+                                      VectorDistance(bot_ent->s.origin, b->enemy->s.origin) <= 650.0f) ? true : false;
         qboolean cr_active_enemy = (b->enemy != NULL &&
                                     (b->enemy_lost_time <= 0.0f || (level.time - b->enemy_lost_time) < 1.2f)) ? true : false;
         qboolean cr_mandatory_portal = false;
-        qboolean cr_jump_edge = (b->air_jumping || b->trick_phase != JB_TPHASE_NONE) ? true : false;
+        qboolean cr_jump_edge = (b->trick_phase != JB_TPHASE_NONE || (b->air_jumping && !cr_live_firefight)) ? true : false;
         if (b->goal_type == JB_GOAL_CR_VIP_ESCAPE)
         {
             int vz, vk;
@@ -6628,7 +6852,7 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 }
             }
         }
-        if (!cr_jump_edge && jb_nav.nodes &&
+        if (!cr_jump_edge && !cr_live_firefight && jb_nav.nodes &&
             b->path_len > 0 && b->path_idx >= 0 && b->path_idx < b->path_len)
         {
             int to_n = b->path[b->path_idx];

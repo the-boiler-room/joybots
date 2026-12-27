@@ -8,9 +8,131 @@
  */
 
 #include "jb_bot.h"
+#include "jb_nav.h"
 #include "../g_func.h"
 #include <math.h>
 #include <string.h>
+
+/* =========================================================================
+ * Phase 3: 4 Hz Per-Team Squad Tactical Board (Compiled in BOTH KPX & Crash!)
+ * - Delayed-LKP Callouts (frozen last_seen_pos, 0.45-0.90s latency, 0 wallhacks!)
+ * - Bagman/Xmas 2-Man Coordinated Safe Raids
+ * - Crash Bomb Pointman / Carrier / Flanker Spacing & Crash VIP Escort Cohesion
+ * ========================================================================= */
+static cvar_t *jb_sq_ai_squad = NULL;
+static qboolean jb_sq_enabled(void)
+{
+    if (!jb_sq_ai_squad && gi.cvar)
+        jb_sq_ai_squad = gi.cvar("jb_ai_squad", "1", 0);
+    return (!jb_sq_ai_squad || jb_sq_ai_squad->value != 0.0f) ? true : false;
+}
+
+#define JB_SQ_MAX_LKP 6
+typedef struct {
+    qboolean valid;
+    vec3_t   pos;           /* Frozen visual LKP — NEVER updated without fresh LOS! */
+    float    spotted_time;
+    float    deliver_time;  /* 0.45-0.90s human callout delay before teammates can act */
+    float    expire_time;
+    int      enemy_slot;
+} jb_sq_lkp_t;
+
+typedef struct {
+    float       last_update;
+    int         cr_pointmen[2];
+    int         num_cr_pointmen;
+    int         cr_flanker;
+    int         cr_vip_leads[2];
+    int         num_cr_vip_leads;
+    int         cr_vip_rear;
+    jb_sq_lkp_t lkps[JB_SQ_MAX_LKP];
+    int         lkp_head;
+} jb_sq_team_board_t;
+
+static jb_sq_team_board_t jb_sq_board[3];
+
+void JB_SquadReset(void)
+{
+    int t;
+    memset(jb_sq_board, 0, sizeof(jb_sq_board));
+    for (t = 0; t < 3; t++)
+    {
+        jb_sq_board[t].cr_pointmen[0] = -1;
+        jb_sq_board[t].cr_pointmen[1] = -1;
+        jb_sq_board[t].cr_flanker = -1;
+        jb_sq_board[t].cr_vip_leads[0] = -1;
+        jb_sq_board[t].cr_vip_leads[1] = -1;
+        jb_sq_board[t].cr_vip_rear = -1;
+    }
+}
+
+void JB_SquadNoteVisualContact(edict_t *spotter, edict_t *enemy)
+{
+    int team, eslot, i;
+    jb_sq_team_board_t *tb;
+    jb_sq_lkp_t *slot = NULL;
+    if (!jb_sq_enabled() || !spotter || !spotter->client || !enemy || !enemy->client || !g_edicts)
+        return;
+    team = spotter->client->pers.team;
+    if (team != 1 && team != 2)
+        return;
+    eslot = (int)(enemy - g_edicts - 1);
+    if (eslot < 0 || eslot >= MAX_CLIENTS)
+        return;
+    tb = &jb_sq_board[team];
+
+    for (i = 0; i < JB_SQ_MAX_LKP; i++)
+    {
+        if (tb->lkps[i].valid && tb->lkps[i].enemy_slot == eslot)
+        {
+            /* Debounce duplicate team callouts for same enemy (< 0.8s) */
+            if (level.time >= tb->lkps[i].spotted_time && (level.time - tb->lkps[i].spotted_time) < 0.80f)
+                return;
+            slot = &tb->lkps[i];
+            break;
+        }
+    }
+    if (!slot)
+    {
+        slot = &tb->lkps[tb->lkp_head % JB_SQ_MAX_LKP];
+        tb->lkp_head = (tb->lkp_head + 1) % JB_SQ_MAX_LKP;
+    }
+    slot->valid = true;
+    VectorCopy(enemy->s.origin, slot->pos); /* Frozen visual snapshot ONLY */
+    slot->spotted_time = level.time;
+    slot->deliver_time = level.time + 0.45f + random() * 0.45f; /* 0.45-0.90s human comms delay */
+    slot->expire_time = level.time + 5.5f;
+    slot->enemy_slot = eslot;
+}
+
+qboolean JB_SquadGetDelayedLKP(int team, const vec3_t near_pos, float max_dist, vec3_t out_pos, float *out_age)
+{
+    jb_sq_team_board_t *tb;
+    int i, best = -1;
+    float best_d = max_dist;
+    if (!jb_sq_enabled() || (team != 1 && team != 2) || !near_pos)
+        return false;
+    tb = &jb_sq_board[team];
+    for (i = 0; i < JB_SQ_MAX_LKP; i++)
+    {
+        float d;
+        if (!tb->lkps[i].valid)
+            continue;
+        if (level.time < tb->lkps[i].deliver_time || level.time > tb->lkps[i].expire_time)
+            continue;
+        d = VectorDistance((vec_t *)near_pos, tb->lkps[i].pos);
+        if (d < best_d)
+        {
+            best_d = d;
+            best = i;
+        }
+    }
+    if (best < 0)
+        return false;
+    if (out_pos) VectorCopy(tb->lkps[best].pos, out_pos);
+    if (out_age) *out_age = level.time - tb->lkps[best].spotted_time;
+    return true;
+}
 
 #ifdef JB_MOD_CRASH
 
@@ -2178,6 +2300,29 @@ static qboolean jb_cr_pick_overwatch_point(const vec3_t anchor, float min_r, flo
     int n_top = 0, i, k, best = -1;
     float best_sc = -1e9f;
 
+    /* Phase 3 jb_ai_squad: O(1) 50-130 deg crossfire overwatch node around bomb site / planted bomb! */
+    if (jb_sq_enabled() && b && g_edicts)
+    {
+        vec3_t ally_pos;
+        qboolean has_ally = false;
+        int ai, mc_a = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+        if (mc_a > MAX_CLIENTS) mc_a = MAX_CLIENTS;
+        for (ai = 0; ai < mc_a; ai++)
+        {
+            edict_t *ae = g_edicts + 1 + ai;
+            if (&jb_bots[ai] == b || !JB_ModIsPlayerAlive(ae))
+                continue;
+            if (jb_cr_dist3d(ae->s.origin, anchor) <= max_r + 140.0f)
+            {
+                VectorCopy(ae->s.origin, ally_pos);
+                has_ally = true;
+                break;
+            }
+        }
+        if (JB_NavPickCrossfireNode(anchor, ally_pos, has_ally ? 1 : 0, out_pos) >= 0)
+            return true;
+    }
+
     for (i = 0; i < jb_nav.num_nodes; i++)
     {
         const jb_node_t *nd = &jb_nav.nodes[i];
@@ -2499,21 +2644,93 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                 b->goal_item_idx = -1;
                 JB_CrashResolveSiteTarget(bot_ent, &jb_nav.cr_bomb_sites[b->cr_target_site],
                                           b->goal_pos, NULL, NULL);
-                b->goal_lock_until = level.time + 2.5f;
+
+                /* Phase 3 jb_ai_squad: Bomb Carrier trails behind advancing Mafia rifle pointmen so C4
+                 * doesn't die headfirst 8-13s into the round (bom_550hope >25% plant fix; never stalls if
+                 * pointmen die, engage, or round runs past 22s!) */
+                if (jb_sq_enabled() && sr->alive_my >= 2)
+                {
+                    float round_el = (jb_cr_round_start_time > 0.0f && level.time >= jb_cr_round_start_time)
+                                     ? (level.time - jb_cr_round_start_time) : 0.0f;
+                    float site_d = jb_cr_dist3d(bot_ent->s.origin, b->goal_pos);
+                    float max_hold_t = 22.0f - (p->cr_plant_drive - 0.50f) * 8.0f;
+                    if (site_d > 380.0f && round_el < max_hold_t &&
+                        (!b->enemy || b->enemy_lost_time > 0.0f))
+                    {
+                        vec3_t to_site, pt_pos;
+                        int pi, mc_p = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+                        float best_prog = -1e9f, nearest_mate_d = 1e9f;
+                        edict_t *best_pt = NULL;
+                        VectorSubtract(b->goal_pos, bot_ent->s.origin, to_site);
+                        VectorNormalize(to_site);
+                        if (mc_p > MAX_CLIENTS) mc_p = MAX_CLIENTS;
+                        for (pi = 0; pi < mc_p; pi++)
+                        {
+                            edict_t *me = g_edicts + 1 + pi;
+                            vec3_t rel;
+                            float prog, dm;
+                            if (me == bot_ent || !JB_ModIsPlayerAlive(me) || me->client->pers.team != 2)
+                                continue;
+                            VectorSubtract(me->s.origin, bot_ent->s.origin, rel);
+                            prog = DotProduct(rel, to_site);
+                            dm = VectorLength(rel);
+                            if (dm < nearest_mate_d) nearest_mate_d = dm;
+                            if (prog > best_prog && dm < 750.0f)
+                            {
+                                best_prog = prog;
+                                best_pt = me;
+                                VectorCopy(me->s.origin, pt_pos);
+                            }
+                        }
+                        /* If our closest teammate is still behind/beside us (< 120u ahead) and within 480u,
+                         * hold slightly behind them so rifle pointmen clear the first choke ahead of C4! */
+                        if (best_pt && best_prog < 120.0f && nearest_mate_d < 480.0f &&
+                            b->cr_vip_progress_time < level.time - 2.6f)
+                        {
+                            b->cr_vip_progress_time = level.time;
+                        }
+                        if (best_pt && best_prog >= 140.0f && best_prog <= 420.0f)
+                        {
+                            /* Follow smoothly ~180u behind lead rifle pointman toward site */
+                            vec3_t follow_pt;
+                            VectorMA(pt_pos, -160.0f, to_site, follow_pt);
+                            follow_pt[2] = pt_pos[2];
+                            if (jb_cr_dist3d(follow_pt, b->goal_pos) < site_d)
+                                VectorCopy(follow_pt, b->goal_pos);
+                        }
+                    }
+                }
+
+                b->goal_lock_until = level.time + 2.0f;
                 return true;
             }
 
-            /* 4) Non-carrier Mafia -> decisive site entry-frag ahead of bomber OR partnered alternate-route flank! */
+            /* 4) Non-carrier Mafia -> Phase 3 jb_ai_squad 1-2 rifle pointmen lead C4 ahead + 1 pinch-flanker! */
             {
                 int site = (jb_cr_team_bomb_site >= 0 && jb_cr_team_bomb_site < jb_nav.num_cr_bomb_sites)
                            ? jb_cr_team_bomb_site : 0;
+                int my_slot = (int)(bot_ent - g_edicts - 1);
+                int my_rank = 0, mi, mc_m = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
+                if (mc_m > MAX_CLIENTS) mc_m = MAX_CLIENTS;
+                for (mi = 0; mi < mc_m; mi++)
+                {
+                    edict_t *me = g_edicts + 1 + mi;
+                    if (me == bot_ent || !JB_ModIsPlayerAlive(me) || me->client->pers.team != 2 ||
+                        me->crashType == CRASH_BOMBHOLDER)
+                        continue;
+                    if (mi < my_slot)
+                        my_rank++;
+                }
 
                 if (b->goal_type == JB_GOAL_FLANK && JB_StepFlankGoal(bot_ent, b))
                     return true;
 
-                /* Once bomber has >=1 escort on main push, extra/flanking Mafia pair up on an alternate lane! */
-                if (sr->alive_my >= 3 && sr->mates_escorting >= 1 &&
-                    (p->cr_aggression >= 0.48f || p->dm_roam_bias >= 0.48f || sr->mates_escorting >= 2))
+                /* Top 1-2 Mafia riflemen = POINTMEN pushing aggressively ahead of C4 onto target site;
+                 * 3rd+ rifleman = pinch-FLANKER on alternate route! */
+                if (sr->alive_my >= 3 &&
+                    ((jb_sq_enabled() && my_rank >= 2) ||
+                     (!jb_sq_enabled() && sr->mates_escorting >= 1 &&
+                      (p->cr_aggression >= 0.48f || p->dm_roam_bias >= 0.48f || sr->mates_escorting >= 2))))
                 {
                     if (JB_TryAssignFlankDuo(bot_ent, b, jb_nav.cr_bomb_sites[site].center, 16.0f))
                         return true;
@@ -2521,12 +2738,23 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
 
                 if (sr->bomb_carrier && sr->bomb_carrier != bot_ent)
                 {
-                    vec3_t to_site, lead;
-                    float d_bs;
-                    VectorSubtract(jb_nav.cr_bomb_sites[site].center, sr->bomb_carrier->s.origin, to_site);
-                    d_bs = VectorNormalize(to_site);
-                    if (d_bs > 320.0f && p->cr_aggression < 0.62f && p->cr_plant_drive < 0.60f)
+                    float d_bs = jb_cr_dist3d(sr->bomb_carrier->s.origin, jb_nav.cr_bomb_sites[site].center);
+                    float d_me_site = jb_cr_dist3d(bot_ent->s.origin, jb_nav.cr_bomb_sites[site].center);
+                    float d_me_c4 = jb_cr_dist3d(bot_ent->s.origin, sr->bomb_carrier->s.origin);
+                    if (jb_sq_enabled() && my_rank < 2)
                     {
+                        /* Pointman pushes straight down the real navigable A* route to target site ahead of C4,
+                         * only pulling back toward C4 if > 460u detached ahead so the squad hits site together! */
+                        if (d_me_c4 > 460.0f && d_me_site + 200.0f < d_bs && d_me_site > 260.0f)
+                            VectorCopy(sr->bomb_carrier->s.origin, target_pos);
+                        else
+                            VectorCopy(jb_nav.cr_bomb_sites[site].center, target_pos);
+                    }
+                    else if (d_bs > 320.0f && p->cr_aggression < 0.62f && p->cr_plant_drive < 0.60f)
+                    {
+                        vec3_t to_site, lead;
+                        VectorSubtract(jb_nav.cr_bomb_sites[site].center, sr->bomb_carrier->s.origin, to_site);
+                        VectorNormalize(to_site);
                         VectorMA(sr->bomb_carrier->s.origin, 260.0f, to_site, lead);
                         VectorCopy(lead, target_pos);
                     }
@@ -2544,7 +2772,7 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                 b->goal_ent = sr->bomb_carrier;
                 b->goal_item_idx = -1;
                 VectorCopy(target_pos, b->goal_pos);
-                b->goal_lock_until = level.time + 2.0f;
+                b->goal_lock_until = level.time + 1.6f;
                 return true;
             }
         }
@@ -2968,6 +3196,39 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                     return true;
                 }
 
+                /* Phase 3 jb_ai_squad VIP cohesion: keep VIP tucked inside escort umbrella (<= 320u)
+                 * instead of sprinting solo 603u ahead of bodyguards into M4A1 fire!
+                 * Never stalls if guards dead, close (<400u) to exit, under direct fire, or stalled >1.8s! */
+                if (jb_sq_enabled() && alive_guards > 0 && vip_to_esc > 400.0f &&
+                    !enemy_vis && !recent_hurt && round_elapsed < 38.0f && !vip_stalled)
+                {
+                    if (lead_guard && best_guard_prog >= 70.0f && best_guard_prog <= 340.0f)
+                    {
+                        vec3_t trail_pt;
+                        VectorMA(lead_guard_pos, -110.0f, to_esc, trail_pt);
+                        trail_pt[2] = lead_guard_pos[2];
+                        if (jb_cr_dist3d(trail_pt, esc_pos) < vip_to_esc + 40.0f)
+                        {
+                            b->goal_type = JB_GOAL_CR_VIP_ESCAPE;
+                            b->goal_ent = lead_guard;
+                            b->goal_item_idx = -1;
+                            VectorCopy(trail_pt, b->goal_pos);
+                            b->goal_lock_until = level.time + 1.1f;
+                            return true;
+                        }
+                    }
+                    else if (nearest_guard && best_guard_prog < 40.0f && nearest_guard_d > 320.0f && nearest_guard_d < 780.0f)
+                    {
+                        /* VIP outran all bodyguards -> briefly regroup toward nearest escort (guaranteed navigable!) */
+                        b->goal_type = JB_GOAL_CR_VIP_ESCAPE;
+                        b->goal_ent = nearest_guard;
+                        b->goal_item_idx = -1;
+                        VectorCopy(nearest_guard->s.origin, b->goal_pos);
+                        b->goal_lock_until = level.time + 0.85f;
+                        return true;
+                    }
+                }
+
                 /* Known threat on route ahead while a lead guard is genuinely screening ahead:
                  * pace closely behind lead guard (ONLY if moving forward toward exit, never backing up!) */
                 if (!urgent_exit && guard_screening_ahead && enemy_near_route && best_guard_prog > 95.0f)
@@ -3011,16 +3272,27 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
 
             if (sr->vip_ent && sr->vip_ent != bot_ent)
             {
-                vec3_t esc_pos, escort_pt;
+                vec3_t esc_pos, escort_pt, vip_to_esc_v;
                 float d_to_vip, d_me_esc, d_ve;
+                int my_slot = (int)(bot_ent - g_edicts - 1);
+                int escort_rank = 0, ei, mc_e = (maxclients && maxclients->value > 0) ? (int)maxclients->value : 0;
 
                 JB_CrashResolveSiteTarget(bot_ent, &jb_nav.cr_vip_zones[best_v], esc_pos, NULL, NULL);
+                if (mc_e > MAX_CLIENTS) mc_e = MAX_CLIENTS;
+                for (ei = 0; ei < mc_e; ei++)
+                {
+                    edict_t *ge = g_edicts + 1 + ei;
+                    if (ge == bot_ent || ge == sr->vip_ent || !JB_ModIsPlayerAlive(ge) || ge->client->pers.team != 1)
+                        continue;
+                    if (ei < my_slot)
+                        escort_rank++;
+                }
 
                 if (b->goal_type == JB_GOAL_FLANK && JB_StepFlankGoal(bot_ent, b))
                     return true;
 
-                /* With >=2 Crash Squad escorts already screening the VIP, extra teammates partner-flank! */
-                if (sr->alive_my >= 4 && sr->mates_escorting >= 2 &&
+                /* Only 4th+ guard partner-flanks so top 2 lead + 1 rear ALWAYS stay tightly locked to VIP! */
+                if (sr->alive_my >= 5 && escort_rank >= 3 &&
                     (p->cr_aggression >= 0.48f || p->dm_roam_bias >= 0.50f))
                 {
                     if (JB_TryAssignFlankDuo(bot_ent, b, esc_pos, 14.0f))
@@ -3030,50 +3302,89 @@ qboolean JB_CrashSelectGoal(edict_t *bot_ent, jb_bot_t *b, const jb_crash_sitrep
                 d_to_vip = jb_cr_dist3d(bot_ent->s.origin, sr->vip_pos);
                 d_me_esc = jb_cr_dist3d(bot_ent->s.origin, esc_pos);
                 d_ve = jb_cr_dist3d(sr->vip_pos, esc_pos);
+                VectorSubtract(esc_pos, sr->vip_pos, vip_to_esc_v);
+                VectorNormalize(vip_to_esc_v);
 
-                /* Anti-deadlock escort leadership:
-                 * Point scout & nearby guards actively push AHEAD along the actual corridor route to esc_pos
-                 * so they clear Mafia ahead of the VIP instead of waiting around for the VIP to move first! */
-                if (sr->mates_escorting == 0)
+                if (jb_sq_enabled())
                 {
-                    if (d_to_vip > 640.0f && d_me_esc + 180.0f < d_ve)
+                    /* Phase 3 tight VIP umbrella (603u -> <= 320u!):
+                     * Rank 0-1 = LEAD VANGUARD advancing on real A* route to esc_pos, pulling back if > 260u ahead;
+                     * Rank 2+ = REAR GUARD covering VIP's six behind/flank! */
+                    if (escort_rank <= 1)
                     {
-                        /* Got far ahead of VIP -> hold/sweep midpoint ahead of VIP so we don't abandon him */
-                        escort_pt[0] = sr->vip_pos[0] * 0.45f + esc_pos[0] * 0.55f;
-                        escort_pt[1] = sr->vip_pos[1] * 0.45f + esc_pos[1] * 0.55f;
-                        escort_pt[2] = sr->vip_pos[2] * 0.45f + esc_pos[2] * 0.55f;
+                        float max_lead = (escort_rank == 0) ? 260.0f : 190.0f;
+                        if (d_to_vip > max_lead && d_me_esc + 120.0f < d_ve)
+                        {
+                            /* Never abandon VIP 600u behind -> pull back into 150u vanguard pocket! */
+                            VectorMA((vec_t *)sr->vip_pos, 150.0f, vip_to_esc_v, escort_pt);
+                            escort_pt[2] = sr->vip_pos[2];
+                        }
+                        else if (escort_rank == 1 && d_to_vip > 280.0f && d_me_esc >= d_ve - 80.0f)
+                        {
+                            /* Close bodyguard lagging behind VIP -> catch up directly to VIP! */
+                            VectorCopy(sr->vip_pos, escort_pt);
+                        }
+                        else
+                        {
+                            /* Advance along actual navigable A* corridor ahead of VIP toward escape zone! */
+                            VectorCopy(esc_pos, escort_pt);
+                        }
                     }
                     else
                     {
-                        /* Push straight along A* path toward extraction zone ahead of VIP! */
-                        VectorCopy(esc_pos, escort_pt);
+                        /* Rear guard: stay tucked directly behind VIP (or catch up to VIP if > 220u away!) */
+                        if (d_to_vip > 220.0f)
+                        {
+                            VectorCopy(sr->vip_pos, escort_pt);
+                        }
+                        else
+                        {
+                            vec3_t right_v;
+                            VectorSet(right_v, -vip_to_esc_v[1], vip_to_esc_v[0], 0.0f);
+                            VectorMA((vec_t *)sr->vip_pos, -110.0f, vip_to_esc_v, escort_pt);
+                            VectorMA(escort_pt, (escort_rank & 1) ? 65.0f : -65.0f, right_v, escort_pt);
+                            escort_pt[2] = sr->vip_pos[2];
+                        }
                     }
-                }
-                else if (d_to_vip > 420.0f && d_me_esc >= d_ve - 80.0f)
-                {
-                    /* Secondary guard far behind VIP -> catch up toward VIP's forward lane */
-                    escort_pt[0] = sr->vip_pos[0] * 0.72f + esc_pos[0] * 0.28f;
-                    escort_pt[1] = sr->vip_pos[1] * 0.72f + esc_pos[1] * 0.28f;
-                    escort_pt[2] = sr->vip_pos[2] * 0.72f + esc_pos[2] * 0.28f;
-                }
-                else if (d_to_vip > 560.0f && d_me_esc + 160.0f < d_ve)
-                {
-                    /* Secondary guard far ahead -> screen closer to VIP's forward approach */
-                    escort_pt[0] = sr->vip_pos[0] * 0.60f + esc_pos[0] * 0.40f;
-                    escort_pt[1] = sr->vip_pos[1] * 0.60f + esc_pos[1] * 0.40f;
-                    escort_pt[2] = sr->vip_pos[2] * 0.60f + esc_pos[2] * 0.40f;
                 }
                 else
                 {
-                    /* Actively clear forward route toward extraction ahead of VIP */
-                    VectorCopy(esc_pos, escort_pt);
+                    if (sr->mates_escorting == 0)
+                    {
+                        if (d_to_vip > 640.0f && d_me_esc + 180.0f < d_ve)
+                        {
+                            escort_pt[0] = sr->vip_pos[0] * 0.45f + esc_pos[0] * 0.55f;
+                            escort_pt[1] = sr->vip_pos[1] * 0.45f + esc_pos[1] * 0.55f;
+                            escort_pt[2] = sr->vip_pos[2] * 0.45f + esc_pos[2] * 0.55f;
+                        }
+                        else
+                        {
+                            VectorCopy(esc_pos, escort_pt);
+                        }
+                    }
+                    else if (d_to_vip > 420.0f && d_me_esc >= d_ve - 80.0f)
+                    {
+                        escort_pt[0] = sr->vip_pos[0] * 0.72f + esc_pos[0] * 0.28f;
+                        escort_pt[1] = sr->vip_pos[1] * 0.72f + esc_pos[1] * 0.28f;
+                        escort_pt[2] = sr->vip_pos[2] * 0.72f + esc_pos[2] * 0.28f;
+                    }
+                    else if (d_to_vip > 560.0f && d_me_esc + 160.0f < d_ve)
+                    {
+                        escort_pt[0] = sr->vip_pos[0] * 0.60f + esc_pos[0] * 0.40f;
+                        escort_pt[1] = sr->vip_pos[1] * 0.60f + esc_pos[1] * 0.40f;
+                        escort_pt[2] = sr->vip_pos[2] * 0.60f + esc_pos[2] * 0.40f;
+                    }
+                    else
+                    {
+                        VectorCopy(esc_pos, escort_pt);
+                    }
                 }
 
                 b->goal_type = JB_GOAL_CR_ESCORT_VIP;
                 b->goal_ent = sr->vip_ent;
                 b->goal_item_idx = -1;
                 VectorCopy(escort_pt, b->goal_pos);
-                b->goal_lock_until = level.time + 1.5f;
+                b->goal_lock_until = level.time + 1.2f;
                 return true;
             }
         }
@@ -3628,14 +3939,14 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
                 break;
             case JB_CR_W_AWSM:
                 {
-                    qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
-                                               (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
+                    qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.055f ||
+                                               (p->cr_w[JB_CR_W_AWSM] >= 0.042f &&
                                                 p->cr_patience >= 0.44f &&
-                                                p->cr_aggression <= 0.64f)) ? true : false;
-                    float hi_r = sniper_persona ? 2.25f : 1.45f;
-                    if (enemy_dist >= 480.0f) rmult = hi_r;
-                    else if (enemy_dist <= 260.0f) rmult = 0.24f;
-                    else rmult = 0.24f + ((enemy_dist - 260.0f) / 220.0f) * (hi_r - 0.24f);
+                                                p->cr_aggression <= 0.66f)) ? true : false;
+                    float hi_r = sniper_persona ? 2.35f : 1.35f;
+                    if (enemy_dist >= 440.0f) rmult = hi_r;
+                    else if (enemy_dist <= 240.0f) rmult = 0.24f;
+                    else rmult = 0.24f + ((enemy_dist - 240.0f) / 200.0f) * (hi_r - 0.24f);
                 }
                 break;
             case JB_CR_W_SHOTGUN:
@@ -3653,14 +3964,14 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             wpref = p->cr_w[cands[k].slot];
             if (cands[k].slot == JB_CR_W_AWSM)
             {
-                /* ~18-22% sniper-affinity personas adopt AWSM on medium/long lanes -> 5-9% AWSM kill share! */
-                qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
-                                           (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
+                /* P3-0c: Sniper-affinity personas adopt AWSM down to >= 320u -> 4-10% AWSM in BOTH Bomb & VIP! */
+                qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.055f ||
+                                           (p->cr_w[JB_CR_W_AWSM] >= 0.042f &&
                                             p->cr_patience >= 0.44f &&
-                                            p->cr_aggression <= 0.64f)) ? true : false;
-                if (sniper_persona && (!in_combat || enemy_dist >= 420.0f))
+                                            p->cr_aggression <= 0.66f)) ? true : false;
+                if (sniper_persona && (!in_combat || enemy_dist >= 320.0f))
                 {
-                    float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.34f;
+                    float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.35f;
                     if (wpref < sfloor)
                         wpref = sfloor;
                 }

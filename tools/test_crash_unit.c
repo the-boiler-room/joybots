@@ -6627,12 +6627,191 @@ int main(void)
                peak_micro_accel);
     }
 
+    /* =========================================================================
+     * TEST 48: Phase 3A+3B — P3-0a..0d + Squad Delayed-LKP/Escort + Acoustics Portal + Post-Kill + DynSkill
+     * ========================================================================= */
+    printf("\n=== TEST 48: Phase 3A+3B — P3-0a..0d, Delayed-LKP Squad, Acoustics Portal, Post-Kill & DynSkill ===\n");
+    {
+        edict_t *b_ent, *e1, *e2, *vip_e, *guard_e, *vz;
+        usercmd_t ucmd48;
+        vec3_t lkp_out, portal_out;
+        float lkp_age = 0.0f, portal_age = 0.0f, sk_next;
+        static jb_node_t p3_nodes[3];
+
+        /* 48A: P3-0a — Mid-fight <22 deg target switch MUST enforce >= 0.15s target_switch_until,
+         * and JB_GAZE_ALERT suppresses 40 Hz onset kick while hurt_react_until is pending! */
+        reset_world(BOMB_MAP);
+        JB_CombatLevelReset();
+        JB_SquadReset();
+        level.time = 600.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, 400.0f, 0.0f, 24.0f);
+        e2    = setup_player(2, 2, false, CRASH_NORMAL, 220.0f, 30.0f, 24.0f); /* < 10 deg off axis, closer! */
+        equip_weapon(b_ent, "m4a1", "m4a1Ammo", 30, 60);
+        jb_bots[0].enemy = e1;
+        jb_bots[0].enemy_first_seen = level.time - 1.0f;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].cur_angles[PITCH] = 0.0f;
+        /* Kill e1 so e2 wins mid-fight switch at < 10 deg */
+        e1->health = 0; e1->deadflag = DEAD_DEAD;
+        JB_CombatUpdateTarget(b_ent, &jb_bots[0], 0.025f);
+        assert(jb_bots[0].enemy == e2);
+        assert(jb_bots[0].target_switch_until >= level.time + 0.145f);
+        /* Verify JB_GAZE_ALERT 40 Hz onset impulse is suppressed while hurt_react_until is pending! */
+        {
+            float v_suppressed, v_normal;
+            jb_bots[0].cur_angles[YAW] = 0.0f;
+            jb_bots[0].ideal_angles[YAW] = 80.0f;
+            jb_bots[0].yaw_vel = 0.0f;
+            jb_bots[0].hurt_react_until = level.time + 0.25f;
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_ALERT, 300.0f);
+            v_suppressed = fabsf(jb_bots[0].yaw_vel);
+            jb_bots[0].cur_angles[YAW] = 0.0f;
+            jb_bots[0].ideal_angles[YAW] = 80.0f;
+            jb_bots[0].yaw_vel = 0.0f;
+            jb_bots[0].hurt_react_until = 0.0f;
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_ALERT, 300.0f);
+            v_normal = fabsf(jb_bots[0].yaw_vel);
+            assert(v_suppressed < v_normal - 20.0f);
+        }
+
+        /* 48B: P3-0c — Post-kill 0.16-0.24s automatic trigger follow-through + cr_low_cover_state latch! */
+        JB_CombatNoteEnemyKilled(b_ent, &jb_bots[0], e1);
+        jb_bots[0].enemy = NULL;
+        memset(&ucmd48, 0, sizeof(ucmd48));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
+        assert((ucmd48.buttons & BUTTON_ATTACK) != 0);
+        level.time += 0.30f; /* Past 0.24s follow-through -> stops firing cleanly! */
+        memset(&ucmd48, 0, sizeof(ucmd48));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
+        assert((ucmd48.buttons & BUTTON_ATTACK) == 0);
+        /* Low-cover crouch latch holds state==1 for >= 0.90s on 1->0 curb flicker (prevents 13.3/m crouch spam!) */
+        jb_bots[0].enemy = e2;
+        jb_bots[0].enemy_first_seen = level.time - 1.0f;
+        jb_bots[0].enemy_lost_time = 0.0f;
+        jb_bots[0].next_crouch_tap_time = 0.0f;
+        jb_bots[0].cr_low_cover_state = 0;
+        g_test_low_cover_mode = 1;
+        mock_trace_hook = trace_low_cover_scenario;
+        memset(&ucmd48, 0, sizeof(ucmd48));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
+        assert(jb_bots[0].cr_low_cover_state == 1 && ucmd48.upmove == -400);
+        g_test_low_cover_mode = 0; /* Brief 0.25s flicker to 0 -> latch holds crouch! */
+        level.time += 0.25f;
+        memset(&ucmd48, 0, sizeof(ucmd48));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
+        assert(jb_bots[0].cr_low_cover_state == 1 && ucmd48.upmove == -400);
+        level.time += 1.30f; /* Past 1.40s max latch -> releases cleanly and sets 8.5s exit cooldown! */
+        memset(&ucmd48, 0, sizeof(ucmd48));
+        JB_CombatAimAndFire(b_ent, &jb_bots[0], 0.025f, &ucmd48);
+        assert(jb_bots[0].cr_low_cover_state == 0);
+        assert(jb_bots[0].next_crouch_tap_time >= level.time + 8.0f);
+        mock_trace_hook = NULL;
+
+        /* 48C: jb_ai_squad — Delayed-LKP callout enforces 0.45-0.90s comms latency and freezes last_seen_pos! */
+        JB_SquadReset();
+        level.time = 610.0f;
+        VectorSet(e2->s.origin, 320.0f, 120.0f, 24.0f);
+        JB_SquadNoteVisualContact(b_ent, e2);
+        /* Immediately (< 0.45s): MUST NOT leak to teammates yet! */
+        assert(JB_SquadGetDelayedLKP(1, b_ent->s.origin, 1000.0f, lkp_out, &lkp_age) == false);
+        /* Move enemy across the map out of sight, advance 1.0s -> teammates get FROZEN (320,120), NEVER live (900,-400)! */
+        VectorSet(e2->s.origin, 900.0f, -400.0f, 24.0f);
+        level.time += 1.00f;
+        assert(JB_SquadGetDelayedLKP(1, b_ent->s.origin, 1000.0f, lkp_out, &lkp_age) == true);
+        assert(fabsf(lkp_out[0] - 320.0f) < 1.0f && fabsf(lkp_out[1] - 120.0f) < 1.0f);
+
+        /* 48D: jb_ai_squad Crash VIP escort cohesion + Bomb pointman/carrier spacing! */
+        reset_world(VIP_MAP);
+        level.time = 620.0f;
+        vz = &mock_edicts[25]; vz->inuse = true; vz->classname = "trigger_vip";
+        VectorSet(vz->absmin, 1500.0f, -60.0f, 0.0f); VectorSet(vz->absmax, 1620.0f, 60.0f, 96.0f);
+        JB_CrashLevelInit();
+        vip_e   = setup_player(0, 1, true, CRASH_VIP,    100.0f, 0.0f, 24.0f);
+        guard_e = setup_player(1, 1, true, CRASH_NORMAL, 700.0f, 0.0f, 24.0f); /* 600u ahead of VIP! */
+        {
+            jb_crash_sitrep_t sr48;
+            JB_CrashBuildSitrep(guard_e, &jb_bots[1], &sr48);
+            assert(JB_CrashSelectGoal(guard_e, &jb_bots[1], &sr48) == true);
+            assert(jb_bots[1].goal_type == JB_GOAL_CR_ESCORT_VIP);
+            /* Guard 600u ahead pulls back into 150u vanguard pocket (x~250), NOT running solo to x=1560! */
+            assert(VectorDistance(jb_bots[1].goal_pos, vip_e->s.origin) <= 280.0f);
+        }
+        /* Bomb carrier paces behind advancing rifle pointman instead of suicide-rushing first! */
+        reset_world(BOMB_MAP);
+        level.time = 630.0f;
+        {
+            static jb_node_t known_nodes[104];
+            edict_t *bs48 = &mock_edicts[26], *c4_e, *pt_e;
+            jb_crash_sitrep_t sr48b;
+            int kni;
+            memset(known_nodes, 0, sizeof(known_nodes));
+            for (kni = 0; kni < 104; kni++) known_nodes[kni].visits = 5;
+            jb_nav.nodes = known_nodes; jb_nav.num_nodes = 104;
+            bs48->inuse = true; bs48->classname = "trigger_bomb";
+            VectorSet(bs48->absmin, 1200.0f, -60.0f, 0.0f); VectorSet(bs48->absmax, 1320.0f, 60.0f, 96.0f);
+            JB_CrashLevelInit();
+            JB_CrashOnRoundStart();
+            level.time = 638.0f; /* 8s elapsed (< 22s max_hold_t) */
+            c4_e = setup_player(0, 2, true, CRASH_BOMBHOLDER, 300.0f, 0.0f, 24.0f);
+            pt_e = setup_player(1, 2, true, CRASH_NORMAL,     320.0f, 0.0f, 24.0f);
+            e1   = setup_player(2, 1, false, CRASH_NORMAL,    1200.0f, 0.0f, 24.0f);
+            equip_weapon(c4_e, "m4a1", "m4a1Ammo", 30, 60);
+            equip_weapon(pt_e, "m4a1", "m4a1Ammo", 30, 60);
+            JB_CrashBuildSitrep(pt_e, &jb_bots[1], &sr48b);
+            assert(JB_CrashSelectGoal(pt_e, &jb_bots[1], &sr48b) == true);
+            assert(jb_bots[1].goal_type == JB_GOAL_CR_ESCORT_BOMBER); /* Pointman leads push! */
+            /* Move pointman 260u ahead of carrier -> carrier paces behind pointman toward site! */
+            VectorSet(pt_e->s.origin, 560.0f, 0.0f, 24.0f);
+            JB_CrashBuildSitrep(c4_e, &jb_bots[0], &sr48b);
+            assert(JB_CrashSelectGoal(c4_e, &jb_bots[0], &sr48b) == true);
+            assert(jb_bots[0].goal_type == JB_GOAL_CR_PLANT);
+            assert(jb_bots[0].goal_pos[0] < pt_e->s.origin[0]); /* Trailing behind advancing pointman! */
+            jb_nav.nodes = NULL; jb_nav.num_nodes = 0;
+        }
+
+        /* 48E: jb_ai_acoustics — Portal gaze stores visible approach portal + crouching enemy behind FOV stays silent! */
+        memset(p3_nodes, 0, sizeof(p3_nodes));
+        VectorSet(p3_nodes[0].origin, 100.0f, 0.0f, 24.0f);
+        VectorSet(p3_nodes[1].origin, 260.0f, 80.0f, 24.0f);
+        VectorSet(p3_nodes[2].origin, 360.0f, 220.0f, 24.0f);
+        p3_nodes[0].num_edges = 1; p3_nodes[0].edges[0].to = 1; p3_nodes[0].edges[0].dist = 180.0f;
+        p3_nodes[1].num_edges = 1; p3_nodes[1].edges[0].to = 2; p3_nodes[1].edges[0].dist = 172.0f;
+        jb_nav.nodes = p3_nodes; jb_nav.num_nodes = 3;
+        JB_CombatLevelReset();
+        JB_CombatRecordAcousticCue(vip_e, &jb_bots[0], p3_nodes[2].origin, 0.80f, level.time);
+        assert(JB_CombatGetAcousticPortal(0, portal_out, &portal_age) == true);
+        /* Crouching enemy moving behind bot FOV MUST NOT trigger footstep detection! */
+        reset_world(BOMB_MAP);
+        JB_CombatLevelReset();
+        level.time = 645.0f;
+        b_ent = setup_player(0, 1, true,  CRASH_NORMAL, 0.0f, 0.0f, 24.0f);
+        e1    = setup_player(1, 2, false, CRASH_NORMAL, -180.0f, 0.0f, 24.0f); /* Behind bot! */
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        e1->client->ps.pmove.pm_flags |= PMF_DUCKED;
+        VectorSet(e1->velocity, 180.0f, 0.0f, 0.0f);
+        JB_CombatUpdateTarget(b_ent, &jb_bots[0], 0.025f);
+        assert(jb_bots[0].enemy == NULL);
+        jb_nav.nodes = NULL; jb_nav.num_nodes = 0;
+
+        /* 48F: jb_dynamic_skill — Strict inertia cap <= +-0.03 per 30s inside [0.72, 1.35] */
+        sk_next = JB_UpdateDynamicSkillStep(1.00f, 4.0f, 1.0f, 30.0f);
+        assert(fabsf(sk_next - 1.03f) < 0.001f);
+        sk_next = JB_UpdateDynamicSkillStep(1.00f, 0.1f, -1.0f, 30.0f);
+        assert(fabsf(sk_next - 0.97f) < 0.001f);
+        assert(JB_UpdateDynamicSkillStep(1.35f, 5.0f, 1.0f, 30.0f) <= 1.351f);
+        assert(JB_UpdateDynamicSkillStep(0.72f, 0.0f, -1.0f, 30.0f) >= 0.719f);
+
+        printf("  48 Phase 3A+3B (P3-0a switch>=0.15s+alert guard, post-kill+cover latch, delayed-LKP, VIP+C4 squad, portal+silent crouch, dyn_skill<=0.03): OK!\n");
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 47 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 48 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

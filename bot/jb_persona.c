@@ -688,11 +688,12 @@ static qboolean jb_load_jbp_file(const char *path, jb_persona_t *p)
         else if (!strcmp(k, "bm_skill"))        { p->bm_skill = (float)atof(v); has_bm_skill = true; }
         else if (!strcmp(k, "bm_impact"))       { p->bm_impact = (float)atof(v); has_bm_impact = true; }
         else if (!strcmp(k, "dm_skill"))        { p->dm_skill = (float)atof(v); has_dm_skill = true; }
-        else if (!strcmp(k, "m_hmg"))           p->m_hmg = jb_clampf((float)atof(v), 0.85f, 1.15f);
-        else if (!strcmp(k, "m_rocket"))        p->m_rocket = jb_clampf((float)atof(v), 0.85f, 1.15f);
-        else if (!strcmp(k, "m_grenade"))       p->m_grenade = jb_clampf((float)atof(v), 0.85f, 1.15f);
-        else if (!strcmp(k, "m_shotgun"))       p->m_shotgun = jb_clampf((float)atof(v), 0.85f, 1.15f);
-        else if (!strcmp(k, "m_tommy"))         p->m_tommy = jb_clampf((float)atof(v), 0.85f, 1.15f);
+        /* Phase 3 jb_ai_personas: widened weapon mastery [0.65, 1.45] for genuine specialist differentiation */
+        else if (!strcmp(k, "m_hmg"))           p->m_hmg = jb_clampf((float)atof(v), 0.65f, 1.45f);
+        else if (!strcmp(k, "m_rocket"))        p->m_rocket = jb_clampf((float)atof(v), 0.65f, 1.45f);
+        else if (!strcmp(k, "m_grenade"))       p->m_grenade = jb_clampf((float)atof(v), 0.65f, 1.45f);
+        else if (!strcmp(k, "m_shotgun"))       p->m_shotgun = jb_clampf((float)atof(v), 0.65f, 1.45f);
+        else if (!strcmp(k, "m_tommy"))         p->m_tommy = jb_clampf((float)atof(v), 0.65f, 1.45f);
         else if (!strcmp(k, "aggression"))      p->aggression = (float)atof(v);
         else if (!strcmp(k, "retreat_hp"))      p->retreat_hp = (float)atof(v);
         else if (!strcmp(k, "engage_dist"))     p->engage_dist = (float)atof(v);
@@ -1199,13 +1200,30 @@ void JB_InitGenericProfile(jb_persona_t *out, char *name_out, size_t name_cap, i
     out->dm_skill = jb_clampf(jb_generic_persona.dm_skill + j1, 0.70f, 1.35f);
     out->aggression = jb_clampf(jb_generic_persona.aggression + j2, 0.25f, 0.85f);
     out->bm_deposit_threshold = jb_clampf(jb_generic_persona.bm_deposit_threshold + crandom() * 15.0f, 30.0f, 60.0f);
-    /* Give generic bots natural Bagman playstyle variety around community medians */
+    /* Give generic bots natural Bagman, DM & Crash playstyle archetype variety */
     switch (abs(seed) & 3)
     {
-    case 0: out->bm_slay_drive = jb_clampf(out->bm_slay_drive + 0.18f, 0.15f, 0.95f); break;
-    case 1: out->bm_cash_drive = jb_clampf(out->bm_cash_drive + 0.18f, 0.15f, 0.95f); break;
-    case 2: out->bm_raid_drive = jb_clampf(out->bm_raid_drive + 0.20f, 0.15f, 0.95f); break;
-    default: out->bm_anchor_bias = jb_clampf(out->bm_anchor_bias + 0.22f, 0.15f, 0.95f); break;
+    case 0:
+        out->bm_slay_drive = jb_clampf(out->bm_slay_drive + 0.22f, 0.15f, 0.95f);
+        out->m_hmg = jb_clampf(out->m_hmg + 0.18f, 0.65f, 1.45f);
+        out->burst_discipline = jb_clampf(out->burst_discipline + 0.15f, 0.15f, 0.95f);
+        break;
+    case 1:
+        out->bm_cash_drive = jb_clampf(out->bm_cash_drive + 0.22f, 0.15f, 0.95f);
+        out->m_tommy = jb_clampf(out->m_tommy + 0.18f, 0.65f, 1.45f);
+        out->jump_rate = jb_clampf(out->jump_rate + 0.14f, 0.05f, 0.85f);
+        out->cr_vip_pace = jb_clampf(out->cr_vip_pace + 0.15f, 0.50f, 1.30f);
+        break;
+    case 2:
+        out->bm_raid_drive = jb_clampf(out->bm_raid_drive + 0.24f, 0.15f, 0.95f);
+        out->m_shotgun = jb_clampf(out->m_shotgun + 0.18f, 0.65f, 1.45f);
+        out->cr_plant_drive = jb_clampf(out->cr_plant_drive + 0.18f, 0.15f, 0.95f);
+        break;
+    default:
+        out->bm_anchor_bias = jb_clampf(out->bm_anchor_bias + 0.24f, 0.15f, 0.95f);
+        out->m_rocket = jb_clampf(out->m_rocket + 0.16f, 0.65f, 1.45f);
+        out->burst_discipline = jb_clampf(out->burst_discipline + 0.22f, 0.15f, 0.95f);
+        break;
     }
 }
 
@@ -1390,7 +1408,12 @@ void JB_QueueTauntEx(edict_t *bot_ent, int category, unsigned short event_conds,
     {
         if (category == JB_T_GG && random() <= 0.86f)
         {
-            strcpy(b->pending_chat_msg, "gg");
+            static const char *gg_pool[6] = { "gg", "ggs", "good game", "wp", "gg all", "nice match" };
+            int gp = rand() % 6;
+            if (gp == b->last_taunt_idx[JB_T_GG])
+                gp = (gp + 1) % 6;
+            b->last_taunt_idx[JB_T_GG] = gp;
+            strcpy(b->pending_chat_msg, gg_pool[gp]);
             b->pending_chat_is_gg = true;
             b->pending_chat_queued_at = level.time;
             b->pending_chat_time = level.time + 0.35f + random() * 1.9f;
@@ -1404,7 +1427,9 @@ void JB_QueueTauntEx(edict_t *bot_ent, int category, unsigned short event_conds,
         if (prob > 0.95f) prob = 0.95f;
         if (random() > prob)
             return;
-        pick = rand() % cnt;
+        pick = jb_pick_matching_entry(b->profile.taunts[category], cnt, JB_TC_ANY, b->last_taunt_idx[category]);
+        if (pick < 0) pick = rand() % cnt;
+        b->last_taunt_idx[category] = pick;
         strncpy(b->pending_chat_msg, b->profile.taunts[category][pick].msg, JB_MAX_TAUNT_LEN - 1);
         b->pending_chat_msg[JB_MAX_TAUNT_LEN - 1] = '\0';
         b->pending_chat_is_gg = true;
@@ -1614,9 +1639,11 @@ void JB_PumpChat(edict_t *bot_ent, jb_bot_t *b)
         return;
     }
 
-    /* Typing-when-safe delay: never type mid-gunfight while actively shooting/strafing a visible enemy! */
+    /* Typing-when-safe delay: never type mid-gunfight while actively shooting/strafing a visible enemy!
+     * (Fixed enemy_lost_time timestamp bug: check (level.time - enemy_lost_time) > 0.50f!) */
     safe_to_type = (level.intermissiontime || b->pending_chat_is_gg || !bot_ent ||
-                    bot_ent->deadflag || !b->enemy || b->enemy_lost_time > 0.25f) ? true : false;
+                    bot_ent->deadflag || !b->enemy ||
+                    (b->enemy_lost_time > 0.0f && (level.time - b->enemy_lost_time) > 0.50f)) ? true : false;
     if (!safe_to_type)
     {
         /* Defer while actively fighting; discard if the moment has grown stale (> 4.5s) */

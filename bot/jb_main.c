@@ -48,6 +48,25 @@ cvar_t *jb_allow_doppelganger;
 cvar_t *jb_debug_menu;
 cvar_t *jb_behav_mask;
 cvar_t *jb_explore_pacifist;
+/* Phase 3 individually cvar-gated AI innovations */
+cvar_t *jb_ai_heatmap;
+cvar_t *jb_ai_acoustics;
+cvar_t *jb_ai_squad;
+cvar_t *jb_ai_micro;
+cvar_t *jb_ai_nade_bank;
+cvar_t *jb_ai_personas;
+cvar_t *jb_dynamic_skill;
+
+extern void  JB_CombatLevelReset(void);
+extern void  JB_CombatRecordAcousticCue(edict_t *bot_ent, jb_bot_t *b, const vec3_t sound_pos, float loudness, float now);
+extern void  JB_CombatNoteEnemyKilled(edict_t *attacker, jb_bot_t *ba, edict_t *victim);
+extern float JB_UpdateDynamicSkillStep(float cur_mult, float human_kd, float score_diff_norm, float elapsed_sec);
+extern void  JB_BrainLevelReset(void);
+extern void  JB_SquadReset(void);
+
+static float jb_dyn_skill_last_time = 0.0f;
+static int   jb_dyn_human_kills = 0;
+static int   jb_dyn_human_deaths = 0;
 
 jb_bot_t jb_bots[MAX_CLIENTS];
 jb_player_track_t jb_player_track[MAX_CLIENTS];
@@ -443,6 +462,13 @@ void JB_InitGame(void)
     jb_debug_menu        = gi.cvar("jb_debug_menu", "0", 0);
     jb_behav_mask        = gi.cvar("jb_behav_mask", "16383", 0);
     jb_explore_pacifist  = gi.cvar("jb_explore_pacifist", "0", 0);
+    jb_ai_heatmap        = gi.cvar("jb_ai_heatmap", "1", 0);
+    jb_ai_acoustics      = gi.cvar("jb_ai_acoustics", "1", 0);
+    jb_ai_squad          = gi.cvar("jb_ai_squad", "1", 0);
+    jb_ai_micro          = gi.cvar("jb_ai_micro", "1", 0);
+    jb_ai_nade_bank      = gi.cvar("jb_ai_nade_bank", "1", 0);
+    jb_ai_personas       = gi.cvar("jb_ai_personas", "1", 0);
+    jb_dynamic_skill     = gi.cvar("jb_dynamic_skill", "0", 0);
 
     memset(jb_bots, 0, sizeof(jb_bots));
     memset(jb_player_track, 0, sizeof(jb_player_track));
@@ -459,6 +485,9 @@ void JB_ClearCrossLevelEdictPointers(void)
 
     JB_NavLevelShutdown();
     JB_CrashClearEdictPointers();
+    JB_CombatLevelReset();
+    JB_BrainLevelReset();
+    JB_SquadReset();
 
     for (i = 0; i < MAX_CLIENTS; i++)
     {
@@ -513,6 +542,12 @@ void JB_LevelInit(const char *mapname)
     memset(jb_nav.safe_raid_time, 0, sizeof(jb_nav.safe_raid_time));
     jb_gg_sent_this_map = false;
     jb_global_greet_cooldown_until = 0.0f;
+    jb_dyn_skill_last_time = 0.0f;
+    jb_dyn_human_kills = 0;
+    jb_dyn_human_deaths = 0;
+    JB_CombatLevelReset();
+    JB_BrainLevelReset();
+    JB_SquadReset();
     JB_ResetChatTimers();
     JB_VoteClear();
 
@@ -1348,10 +1383,13 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
     }
     if (jb_sound_last_time[src_slot] > level.time)
         jb_sound_last_time[src_slot] = 0.0f;
-    if (jb_sound_last_time[src_slot] > 0.0f &&
-        (level.time - jb_sound_last_time[src_slot]) < 0.14f &&
-        loudness <= jb_sound_last_loud[src_slot] + 0.15f)
-        return;
+    {
+        float min_deb = (jb_ai_acoustics && jb_ai_acoustics->value != 0.0f) ? 0.25f : 0.14f;
+        if (jb_sound_last_time[src_slot] > 0.0f &&
+            (level.time - jb_sound_last_time[src_slot]) < min_deb &&
+            loudness <= jb_sound_last_loud[src_slot] + 0.15f)
+            return;
+    }
     jb_sound_last_time[src_slot] = level.time;
     jb_sound_last_loud[src_slot] = loudness;
 
@@ -1426,6 +1464,8 @@ void JB_OnSoundEvent(edict_t *source_ent, vec3_t pos, float loudness)
             {
                 VectorCopy(pos, b->threat_pos);
                 b->threat_time = level.time;
+                if (jb_ai_acoustics && jb_ai_acoustics->value != 0.0f)
+                    JB_CombatRecordAcousticCue(e, b, pos, sig, level.time);
                 if (loudness >= 0.75f && d < 620.0f && random() < b->profile.dm_third_party * 0.35f)
                 {
                     VectorCopy(pos, b->enemy_last_pos);
@@ -1647,8 +1687,9 @@ void JB_OnPlayerDamage(edict_t *targ, edict_t *attacker, vec3_t dir, int damage)
 #ifdef JB_MOD_CRASH
     if (b->cr_cautious_until < level.time + 1.8f)
         b->cr_cautious_until = level.time + 1.8f;
-    if ((b->burst_dmg_accum >= 25.0f || targ->health < 55) && level.time >= b->cover_duck_until &&
-        JB_BehavEnabled(JB_BEHAV_DODGE) && targ->health > 0 && targ->health < 88)
+    /* P3-0c: Require real burst damage (>= 45) or low HP (< 45) so 1 bullet never aborts rifle sprays! */
+    if ((b->burst_dmg_accum >= 45.0f || targ->health < 45) && level.time >= b->cover_duck_until &&
+        JB_BehavEnabled(JB_BEHAV_DODGE) && targ->health > 0 && targ->health < 68)
     {
         vec3_t cov;
         if ((attacker_visible && JB_CrashFindNearbyCover(targ, attacker, cov)) ||
@@ -1777,6 +1818,15 @@ void JB_OnPlayerKilled(edict_t *targ, edict_t *attacker, int mod)
     if (attacker && attacker != targ && att_slot >= 0 && att_slot < MAX_CLIENTS)
     {
         jb_player_track[att_slot].kill_streak++;
+        if (ba)
+            JB_CombatNoteEnemyKilled(attacker, ba, targ);
+        if (jb_dynamic_skill && jb_dynamic_skill->value > 0.0f && targ && targ->client)
+        {
+            if (!JB_IsBot(attacker) && JB_IsBot(targ))
+                jb_dyn_human_kills++;
+            else if (JB_IsBot(attacker) && !JB_IsBot(targ))
+                jb_dyn_human_deaths++;
+        }
     }
 
     /* Evaluate fine-grained situational condition bitmask for authentic context-gated chat */
@@ -2720,6 +2770,26 @@ void JB_RunFrame(void)
     if (jb_nav.loaded && jb_nav.dirty &&
         (level.time - jb_nav.last_save_time) > (JB_IsExplorePacifist() ? 25.0f : 90.0f))
         JB_NavSaveKnowledge();
+
+    /* 4b. Phase 3 inertia-damped jb_dynamic_skill (completely inert at default 0; slew <= +-0.03 per 30s!) */
+    if (jb_dynamic_skill && jb_dynamic_skill->value > 0.0f && JB_MOD_IS_MATCH_LIVE())
+    {
+        if (jb_dyn_skill_last_time <= 0.0f || jb_dyn_skill_last_time > level.time)
+            jb_dyn_skill_last_time = level.time;
+        if ((level.time - jb_dyn_skill_last_time) >= 30.0f && JB_CountConnectedHumans() > 0)
+        {
+            float elapsed = level.time - jb_dyn_skill_last_time;
+            float h_kd = (float)(jb_dyn_human_kills + 2) / (float)(jb_dyn_human_deaths + 2);
+            jb_dyn_skill_last_time = level.time;
+            jb_dyn_human_kills = jb_dyn_human_kills / 2;
+            jb_dyn_human_deaths = jb_dyn_human_deaths / 2;
+            for (i = 0; i < mc; i++)
+            {
+                if (jb_bots[i].active)
+                    jb_bots[i].skill_mult = JB_UpdateDynamicSkillStep(jb_bots[i].skill_mult, h_kd, 0.0f, elapsed);
+            }
+        }
+    }
 
     /* 5. Step every active bot through MonkeyMod's real ClientThink */
     for (i = 0; i < mc; i++)
