@@ -18774,8 +18774,8 @@ skip_water_exit_ctrl:
                                    bot_ent->velocity[1] * bot_ent->velocity[1]);
             qboolean clean_cruise = (fc->center_ok && spd2d_fc > 150.0f && !cur_w && !cur_d &&
                                      !jb_near_any_door_or_mover(bot_ent->s.origin, 96.0f)) ? true : false;
-            float max_age = clean_cruise ? 0.175f : (fc->center_ok ? 0.125f : 0.095f);
-            float max_move = clean_cruise ? 48.0f : (fc->center_ok ? 36.0f : 24.0f);
+            float max_age = clean_cruise ? 0.15f : (fc->center_ok ? 0.125f : 0.095f);
+            float max_move = clean_cruise ? 44.0f : (fc->center_ok ? 36.0f : 24.0f);
             if (jb_num_hurt_boxes > 0 && max_move > 34.0f)
             {
                 int hi;
@@ -19424,10 +19424,8 @@ skip_water_exit_ctrl:
     }
 
     /* Corridor centering & lateral wall-clearance repulsion (ONLY when cruising down open corridor,
-     * skipped during live unobstructed firefights where combat strafe overrides wish_dir anyway ->
-     * saves 8-16 tr/t on action-heavy team_stack!) */
-    if (center_ok && !force_ledge_jump && !approach_takeoff &&
-        !(b->enemy && b->enemy_lost_time <= 0.0f))
+     * ONLY affects wish_dir -> sidemove/forwardmove, NEVER touches b->ideal_angles! Reuses cached push on 40 Hz hit!) */
+    if (center_ok && !force_ledge_jump && !approach_takeoff)
     {
         float push = 0.0f;
         if (used_feeler_cache)

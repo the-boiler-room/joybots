@@ -5247,12 +5247,26 @@ int main(void)
             jb_bsp_ladders[li].cy = 500.0f;
         }
         jb_rebuild_ladder_pts(true);
-        /* Confirm live combat JB_NavSteer skips l90/r90/l32/r32 corridor centering in a crate corridor (-3+ net traces)! */
+        /* Confirm jb_stair_cache 0.32s TTL (0 traces at +0.28s, refreshes at +0.35s) AND fresh corridor centering push! */
         {
-            int tr_combat, tr_cruise;
+            memset(jb_stair_cache, 0, sizeof(jb_stair_cache));
+            level.time = 1130.0f;
+            mock_trace_calls = 0;
+            (void)jb_can_walk_stairs_between(tv(0.0f, 500.0f, 24.0f), tv(140.0f, 500.0f, 24.0f), bot_e);
+            assert(mock_trace_calls > 0);
+            level.time = 1130.28f; /* Inside 0.32s TTL -> 0 traces! */
+            mock_trace_calls = 0;
+            (void)jb_can_walk_stairs_between(tv(0.0f, 500.0f, 24.0f), tv(140.0f, 500.0f, 24.0f), bot_e);
+            assert(mock_trace_calls == 0);
+            level.time = 1130.35f; /* Past 0.32s TTL -> refreshes! */
+            mock_trace_calls = 0;
+            (void)jb_can_walk_stairs_between(tv(0.0f, 500.0f, 24.0f), tv(140.0f, 500.0f, 24.0f), bot_e);
+            assert(mock_trace_calls > 0);
+
+            /* Corridor centering stays active during combat so jb_feeler_cache[].center_push never goes stale! */
             mock_num_boxes = 1;
             VectorSet(mock_boxes[0].mn, -40.0f, 526.0f, -10.0f);
-            VectorSet(mock_boxes[0].mx, 260.0f, 560.0f, 120.0f); /* Left corridor wall (triggers l90/l32/r32 on cruise!) */
+            VectorSet(mock_boxes[0].mx, 260.0f, 560.0f, 120.0f);
             memset(&b4, 0, sizeof(b4));
             memset(&ucmd, 0, sizeof(ucmd));
             b4.active = true; b4.enemy = tgt_e; b4.enemy_lost_time = 0.0f;
@@ -5260,20 +5274,13 @@ int main(void)
             VectorSet(tgt_e->s.origin, 300.0f, 500.0f, 24.0f);
             VectorSet(bot_e->velocity, 220.0f, 0.0f, 0.0f);
             memset(jb_feeler_cache, 0, sizeof(jb_feeler_cache));
-            mock_trace_calls = 0;
+            jb_feeler_cache[0].center_push = -0.34f; /* Stale value must be overwritten on refresh! */
             JB_NavSteer(bot_e, &b4, 0.025f, tv(200.0f, 500.0f, 24.0f), true, &ucmd, wm);
-            tr_combat = mock_trace_calls;
-
-            b4.enemy = NULL;
-            memset(jb_feeler_cache, 0, sizeof(jb_feeler_cache));
-            mock_trace_calls = 0;
-            JB_NavSteer(bot_e, &b4, 0.025f, tv(200.0f, 500.0f, 24.0f), true, &ucmd, wm);
-            tr_cruise = mock_trace_calls;
+            assert(jb_feeler_cache[0].center_push >= 0.0f); /* Pushes right away from left wall, never keeps stale -0.34! */
             mock_num_boxes = 0;
-            assert(tr_combat <= tr_cruise - 3); /* Saved l90/r90/l32/r32 corridor-centering traces during live combat! */
         }
 
-        printf("  56 Phase 4A-nav (Crash mid-spray stuck_stage==2 lock, open-ground crouch fix, 16u BSP ladders & combat trace trim): OK!\n");
+        printf("  56 Phase 4A/4B-nav (Crash mid-spray stuck_stage==2 lock, open-ground crouch fix, 16u BSP ladders, 0.32s stair cache & fresh centering): OK!\n");
     }
 
     JB_NavLevelShutdown();
