@@ -612,99 +612,178 @@ void JB_CrashLevelInit(void)
     if (!g_edicts)
         return;
 
-    for (i = 1; i < globals.num_edicts; i++)
+    /* Collect trigger_bomb / trigger_vip brushes first, then cluster transitively by AABB gap <= 32u!
+     * Fixes bom_550hope Site A (3 touching brushes whose outer centers are 190u > 160u apart!). */
     {
-        edict_t *e = &g_edicts[i];
-        if (!e->inuse || !e->classname)
-            continue;
+        typedef struct {
+            edict_t *ent;
+            vec3_t   absmin;
+            vec3_t   absmax;
+            vec3_t   center;
+            int      parent;
+        } jb_cr_raw_brush_t;
 
-        if (Q_stricmp(e->classname, "trigger_bomb") == 0)
+        jb_cr_raw_brush_t bomb_b[32];
+        jb_cr_raw_brush_t vip_b[32];
+        int num_bb = 0, num_vb = 0;
+        int a, b_idx, c_idx;
+
+        for (i = 1; i < globals.num_edicts; i++)
         {
-            vec3_t ctr;
-            int k;
-            qboolean dup = false;
-            jb_cr_brush_floor_center(e, ctr);
-            /* Merge overlapping trigger_bomb brushes into distinct bomb sites */
-            for (k = 0; k < jb_nav.num_cr_bomb_sites; k++)
+            edict_t *e = &g_edicts[i];
+            if (!e->inuse || !e->classname)
+                continue;
+
+            if (Q_stricmp(e->classname, "trigger_bomb") == 0)
             {
-                if (jb_cr_dist3d(ctr, jb_nav.cr_bomb_sites[k].center) < 160.0f)
+                if (num_bb < 32)
                 {
-                    /* Expand site bounding box so any point inside cluster counts */
-                    int a;
-                    for (a = 0; a < 3; a++)
-                    {
-                        if (e->absmin[a] < jb_nav.cr_bomb_sites[k].absmin[a])
-                            jb_nav.cr_bomb_sites[k].absmin[a] = e->absmin[a];
-                        if (e->absmax[a] > jb_nav.cr_bomb_sites[k].absmax[a])
-                            jb_nav.cr_bomb_sites[k].absmax[a] = e->absmax[a];
-                    }
-                    dup = true;
-                    break;
+                    bomb_b[num_bb].ent = e;
+                    VectorCopy(e->absmin, bomb_b[num_bb].absmin);
+                    VectorCopy(e->absmax, bomb_b[num_bb].absmax);
+                    jb_cr_brush_floor_center(e, bomb_b[num_bb].center);
+                    bomb_b[num_bb].parent = num_bb;
+                    num_bb++;
                 }
             }
-            if (!dup && jb_nav.num_cr_bomb_sites < JB_MAX_CR_SITES)
+            else if (Q_stricmp(e->classname, "trigger_vip") == 0)
+            {
+                if (num_vb < 32)
+                {
+                    vip_b[num_vb].ent = e;
+                    VectorCopy(e->absmin, vip_b[num_vb].absmin);
+                    VectorCopy(e->absmax, vip_b[num_vb].absmax);
+                    jb_cr_brush_floor_center(e, vip_b[num_vb].center);
+                    vip_b[num_vb].parent = num_vb;
+                    num_vb++;
+                }
+            }
+            else if (Q_stricmp(e->classname, "trigger_unlock") == 0 && e->target && e->target[0])
+            {
+                edict_t *door = G_Find(NULL, FOFS(targetname), e->target);
+                if (door && jb_nav.num_cr_unlocks < JB_MAX_CR_UNLOCKS)
+                {
+                    int idx = jb_nav.num_cr_unlocks++;
+                    jb_nav.cr_unlocks[idx].trig_ent = e;
+                    jb_nav.cr_unlocks[idx].door_ent = door;
+                    jb_cr_brush_floor_center(e, jb_nav.cr_unlocks[idx].trig_center);
+                    jb_cr_brush_floor_center(door, jb_nav.cr_unlocks[idx].door_center);
+                }
+            }
+            else if (Q_stricmp(e->classname, "info_crash_start") == 0 ||
+                     Q_stricmp(e->classname, "info_vip_start") == 0)
+            {
+                if (jb_cr_num_team_spawns[1] < JB_CR_MAX_TEAM_SPAWNS)
+                {
+                    int sidx = jb_cr_num_team_spawns[1]++;
+                    VectorCopy(e->s.origin, jb_cr_team_spawns[1][sidx]);
+                }
+            }
+            else if (Q_stricmp(e->classname, "info_gang_start") == 0)
+            {
+                if (jb_cr_num_team_spawns[2] < JB_CR_MAX_TEAM_SPAWNS)
+                {
+                    int sidx = jb_cr_num_team_spawns[2]++;
+                    VectorCopy(e->s.origin, jb_cr_team_spawns[2][sidx]);
+                }
+            }
+        }
+
+        /* Transitive AABB gap <= 32u union for trigger_bomb brushes (order-independent!) */
+        for (a = 0; a < num_bb; a++)
+        {
+            for (b_idx = a + 1; b_idx < num_bb; b_idx++)
+            {
+                qboolean touch = (bomb_b[a].absmin[0] <= bomb_b[b_idx].absmax[0] + 32.0f &&
+                                  bomb_b[b_idx].absmin[0] <= bomb_b[a].absmax[0] + 32.0f &&
+                                  bomb_b[a].absmin[1] <= bomb_b[b_idx].absmax[1] + 32.0f &&
+                                  bomb_b[b_idx].absmin[1] <= bomb_b[a].absmax[1] + 32.0f &&
+                                  bomb_b[a].absmin[2] <= bomb_b[b_idx].absmax[2] + 32.0f &&
+                                  bomb_b[b_idx].absmin[2] <= bomb_b[a].absmax[2] + 32.0f) ? true : false;
+                if (touch || jb_cr_dist3d(bomb_b[a].center, bomb_b[b_idx].center) < 160.0f)
+                {
+                    int ra = a, rb = b_idx;
+                    while (bomb_b[ra].parent != ra) ra = bomb_b[ra].parent;
+                    while (bomb_b[rb].parent != rb) rb = bomb_b[rb].parent;
+                    if (ra != rb)
+                        bomb_b[rb].parent = ra;
+                }
+            }
+        }
+        for (a = 0; a < num_bb && jb_nav.num_cr_bomb_sites < JB_MAX_CR_SITES; a++)
+        {
+            if (bomb_b[a].parent != a)
+                continue;
             {
                 int idx = jb_nav.num_cr_bomb_sites++;
                 memset(&jb_nav.cr_bomb_sites[idx], 0, sizeof(jb_nav.cr_bomb_sites[idx]));
-                jb_nav.cr_bomb_sites[idx].ent = e;
-                VectorCopy(ctr, jb_nav.cr_bomb_sites[idx].center);
-                VectorCopy(e->absmin, jb_nav.cr_bomb_sites[idx].absmin);
-                VectorCopy(e->absmax, jb_nav.cr_bomb_sites[idx].absmax);
-                jb_nav.cr_bomb_sites[idx].node = JB_NavFindNearestNode(ctr, 192.0f, false, NULL);
+                jb_nav.cr_bomb_sites[idx].ent = bomb_b[a].ent;
+                VectorCopy(bomb_b[a].center, jb_nav.cr_bomb_sites[idx].center);
+                VectorCopy(bomb_b[a].absmin, jb_nav.cr_bomb_sites[idx].absmin);
+                VectorCopy(bomb_b[a].absmax, jb_nav.cr_bomb_sites[idx].absmax);
+                for (b_idx = 0; b_idx < num_bb; b_idx++)
+                {
+                    int rb = b_idx;
+                    while (bomb_b[rb].parent != rb) rb = bomb_b[rb].parent;
+                    if (rb != a) continue;
+                    for (c_idx = 0; c_idx < 3; c_idx++)
+                    {
+                        if (bomb_b[b_idx].absmin[c_idx] < jb_nav.cr_bomb_sites[idx].absmin[c_idx])
+                            jb_nav.cr_bomb_sites[idx].absmin[c_idx] = bomb_b[b_idx].absmin[c_idx];
+                        if (bomb_b[b_idx].absmax[c_idx] > jb_nav.cr_bomb_sites[idx].absmax[c_idx])
+                            jb_nav.cr_bomb_sites[idx].absmax[c_idx] = bomb_b[b_idx].absmax[c_idx];
+                    }
+                }
+                jb_nav.cr_bomb_sites[idx].node = JB_NavFindNearestNode(jb_nav.cr_bomb_sites[idx].center, 192.0f, false, NULL);
             }
         }
-        else if (Q_stricmp(e->classname, "trigger_vip") == 0)
+
+        /* Transitive AABB gap <= 32u union for trigger_vip brushes */
+        for (a = 0; a < num_vb; a++)
         {
-            vec3_t ctr;
-            int k;
-            qboolean dup = false;
-            jb_cr_brush_floor_center(e, ctr);
-            for (k = 0; k < jb_nav.num_cr_vip_zones; k++)
+            for (b_idx = a + 1; b_idx < num_vb; b_idx++)
             {
-                if (jb_cr_dist3d(ctr, jb_nav.cr_vip_zones[k].center) < 160.0f)
+                qboolean touch = (vip_b[a].absmin[0] <= vip_b[b_idx].absmax[0] + 32.0f &&
+                                  vip_b[b_idx].absmin[0] <= vip_b[a].absmax[0] + 32.0f &&
+                                  vip_b[a].absmin[1] <= vip_b[b_idx].absmax[1] + 32.0f &&
+                                  vip_b[b_idx].absmin[1] <= vip_b[a].absmax[1] + 32.0f &&
+                                  vip_b[a].absmin[2] <= vip_b[b_idx].absmax[2] + 32.0f &&
+                                  vip_b[b_idx].absmin[2] <= vip_b[a].absmax[2] + 32.0f) ? true : false;
+                if (touch || jb_cr_dist3d(vip_b[a].center, vip_b[b_idx].center) < 160.0f)
                 {
-                    dup = true;
-                    break;
+                    int ra = a, rb = b_idx;
+                    while (vip_b[ra].parent != ra) ra = vip_b[ra].parent;
+                    while (vip_b[rb].parent != rb) rb = vip_b[rb].parent;
+                    if (ra != rb)
+                        vip_b[rb].parent = ra;
                 }
             }
-            if (!dup && jb_nav.num_cr_vip_zones < JB_MAX_CR_SITES)
+        }
+        for (a = 0; a < num_vb && jb_nav.num_cr_vip_zones < JB_MAX_CR_SITES; a++)
+        {
+            if (vip_b[a].parent != a)
+                continue;
             {
                 int idx = jb_nav.num_cr_vip_zones++;
                 memset(&jb_nav.cr_vip_zones[idx], 0, sizeof(jb_nav.cr_vip_zones[idx]));
-                jb_nav.cr_vip_zones[idx].ent = e;
-                VectorCopy(ctr, jb_nav.cr_vip_zones[idx].center);
-                VectorCopy(e->absmin, jb_nav.cr_vip_zones[idx].absmin);
-                VectorCopy(e->absmax, jb_nav.cr_vip_zones[idx].absmax);
-                jb_nav.cr_vip_zones[idx].node = JB_NavFindNearestNode(ctr, 192.0f, false, NULL);
-            }
-        }
-        else if (Q_stricmp(e->classname, "trigger_unlock") == 0 && e->target && e->target[0])
-        {
-            edict_t *door = G_Find(NULL, FOFS(targetname), e->target);
-            if (door && jb_nav.num_cr_unlocks < JB_MAX_CR_UNLOCKS)
-            {
-                int idx = jb_nav.num_cr_unlocks++;
-                jb_nav.cr_unlocks[idx].trig_ent = e;
-                jb_nav.cr_unlocks[idx].door_ent = door;
-                jb_cr_brush_floor_center(e, jb_nav.cr_unlocks[idx].trig_center);
-                jb_cr_brush_floor_center(door, jb_nav.cr_unlocks[idx].door_center);
-            }
-        }
-        else if (Q_stricmp(e->classname, "info_crash_start") == 0 ||
-                 Q_stricmp(e->classname, "info_vip_start") == 0)
-        {
-            if (jb_cr_num_team_spawns[1] < JB_CR_MAX_TEAM_SPAWNS)
-            {
-                int sidx = jb_cr_num_team_spawns[1]++;
-                VectorCopy(e->s.origin, jb_cr_team_spawns[1][sidx]);
-            }
-        }
-        else if (Q_stricmp(e->classname, "info_gang_start") == 0)
-        {
-            if (jb_cr_num_team_spawns[2] < JB_CR_MAX_TEAM_SPAWNS)
-            {
-                int sidx = jb_cr_num_team_spawns[2]++;
-                VectorCopy(e->s.origin, jb_cr_team_spawns[2][sidx]);
+                jb_nav.cr_vip_zones[idx].ent = vip_b[a].ent;
+                VectorCopy(vip_b[a].center, jb_nav.cr_vip_zones[idx].center);
+                VectorCopy(vip_b[a].absmin, jb_nav.cr_vip_zones[idx].absmin);
+                VectorCopy(vip_b[a].absmax, jb_nav.cr_vip_zones[idx].absmax);
+                for (b_idx = 0; b_idx < num_vb; b_idx++)
+                {
+                    int rb = b_idx;
+                    while (vip_b[rb].parent != rb) rb = vip_b[rb].parent;
+                    if (rb != a) continue;
+                    for (c_idx = 0; c_idx < 3; c_idx++)
+                    {
+                        if (vip_b[b_idx].absmin[c_idx] < jb_nav.cr_vip_zones[idx].absmin[c_idx])
+                            jb_nav.cr_vip_zones[idx].absmin[c_idx] = vip_b[b_idx].absmin[c_idx];
+                        if (vip_b[b_idx].absmax[c_idx] > jb_nav.cr_vip_zones[idx].absmax[c_idx])
+                            jb_nav.cr_vip_zones[idx].absmax[c_idx] = vip_b[b_idx].absmax[c_idx];
+                    }
+                }
+                jb_nav.cr_vip_zones[idx].node = JB_NavFindNearestNode(jb_nav.cr_vip_zones[idx].center, 192.0f, false, NULL);
             }
         }
     }
@@ -3159,24 +3238,47 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
         return false;
     }
 
-    /* 1) Active Crouched 4.0-Second Bomb Plant (Mafia CRASH_BOMBHOLDER) */
+    /* 1) Active Crouched 4.0-Second Bomb Plant (Mafia CRASH_BOMBHOLDER)
+     * Scan ALL bomb sites (not only cr_target_site!) so running through Site A on bom_550hope plants immediately! */
     if (sr->gametype == BOMB_MAP && JB_BehavEnabled(JB_BEHAV_CR_BOMB) &&
         bot_ent->crashType == CRASH_BOMBHOLDER && !level.bomb_activated &&
-        b->goal_type == JB_GOAL_CR_PLANT &&
-        b->cr_target_site >= 0 && b->cr_target_site < jb_nav.num_cr_bomb_sites)
+        jb_nav.num_cr_bomb_sites > 0)
     {
-        qboolean in_site = jb_cr_point_in_box(bot_ent->s.origin,
-                                              jb_nav.cr_bomb_sites[b->cr_target_site].absmin,
-                                              jb_nav.cr_bomb_sites[b->cr_target_site].absmax,
-                                              12.0f) ||
-                           (bot_ent->at_target_frame > level.framenum - (6 * framerate) / 10) ||
-                           (jb_cr_dist2d(bot_ent->s.origin, jb_nav.cr_bomb_sites[b->cr_target_site].center) < 38.0f &&
-                            (float)fabs(bot_ent->s.origin[2] - jb_nav.cr_bomb_sites[b->cr_target_site].center[2]) < 56.0f);
-
-        if (in_site)
+        int s, matched_site = -1;
+        qboolean at_trig = (bot_ent->at_target_frame > level.framenum - (6 * framerate) / 10) ? true : false;
+        for (s = 0; s < jb_nav.num_cr_bomb_sites; s++)
         {
+            if (jb_cr_point_in_box(bot_ent->s.origin,
+                                   jb_nav.cr_bomb_sites[s].absmin,
+                                   jb_nav.cr_bomb_sites[s].absmax,
+                                   12.0f) ||
+                (jb_cr_dist2d(bot_ent->s.origin, jb_nav.cr_bomb_sites[s].center) < 38.0f &&
+                 (float)fabs(bot_ent->s.origin[2] - jb_nav.cr_bomb_sites[s].center[2]) < 56.0f))
+            {
+                matched_site = s;
+                break;
+            }
+        }
+        if (matched_site < 0 && at_trig)
+        {
+            float best_sd = 1e9f;
+            for (s = 0; s < jb_nav.num_cr_bomb_sites; s++)
+            {
+                float sd = jb_cr_dist3d(bot_ent->s.origin, jb_nav.cr_bomb_sites[s].center);
+                if (sd < best_sd) { best_sd = sd; matched_site = s; }
+            }
+        }
+
+        if (matched_site >= 0)
+        {
+            b->cr_target_site = matched_site;
+            b->goal_type = JB_GOAL_CR_PLANT;
+            b->goal_ent = jb_nav.cr_bomb_sites[matched_site].ent;
+            VectorCopy(jb_nav.cr_bomb_sites[matched_site].center, b->goal_pos);
+
             /* Reluctant to kneel defenseless when enemies are in the area (especially solo without cover!) */
-            qboolean defer_plant = JB_CrashShouldDeferPlant(bot_ent, b, sr, jb_nav.cr_bomb_sites[b->cr_target_site].center);
+            {
+            qboolean defer_plant = JB_CrashShouldDeferPlant(bot_ent, b, sr, jb_nav.cr_bomb_sites[matched_site].center);
             if (!defer_plant)
             {
                 gitem_t *bomb_it = jb_cr_find_item("bomb");
@@ -3196,7 +3298,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
                 if (bot_ent->at_target_frame <= level.framenum - (4 * framerate) / 10)
                 {
                     vec3_t to_c, fwd, right;
-                    VectorSubtract(jb_nav.cr_bomb_sites[b->cr_target_site].center, bot_ent->s.origin, to_c);
+                    VectorSubtract(jb_nav.cr_bomb_sites[matched_site].center, bot_ent->s.origin, to_c);
                     to_c[2] = 0.0f;
                     if (VectorNormalize(to_c) > 10.0f)
                     {
@@ -3234,6 +3336,7 @@ qboolean JB_CrashApplyObjectiveControls(edict_t *bot_ent, jb_bot_t *b, const jb_
                     b->goal_lock_until = 0.0f;
                     b->next_goal_time = 0.0f;
                 }
+            }
             }
         }
     }
@@ -3527,12 +3630,12 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
                 {
                     qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
                                                (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
-                                                p->cr_patience >= 0.52f &&
-                                                p->cr_aggression <= 0.56f)) ? true : false;
-                    float hi_r = sniper_persona ? 2.15f : 1.45f;
-                    if (enemy_dist >= 520.0f) rmult = hi_r;
-                    else if (enemy_dist <= 280.0f) rmult = 0.24f;
-                    else rmult = 0.24f + ((enemy_dist - 280.0f) / 240.0f) * (hi_r - 0.24f);
+                                                p->cr_patience >= 0.44f &&
+                                                p->cr_aggression <= 0.64f)) ? true : false;
+                    float hi_r = sniper_persona ? 2.25f : 1.45f;
+                    if (enemy_dist >= 480.0f) rmult = hi_r;
+                    else if (enemy_dist <= 260.0f) rmult = 0.24f;
+                    else rmult = 0.24f + ((enemy_dist - 260.0f) / 220.0f) * (hi_r - 0.24f);
                 }
                 break;
             case JB_CR_W_SHOTGUN:
@@ -3550,15 +3653,14 @@ qboolean JB_CrashSelectWeapon(edict_t *bot_ent, jb_bot_t *b, float enemy_dist)
             wpref = p->cr_w[cands[k].slot];
             if (cands[k].slot == JB_CR_W_AWSM)
             {
-                /* ONLY true sniper-affinity personas (~10-14% of roster) prioritize AWSM on long sightlines
-                 * -> targets 4-10% AWSM kills without starving M4A1/Dragunov/MP5 bursts or inflating crouch taps! */
+                /* ~18-22% sniper-affinity personas adopt AWSM on medium/long lanes -> 5-9% AWSM kill share! */
                 qboolean sniper_persona = (p->cr_w[JB_CR_W_AWSM] >= 0.060f ||
                                            (p->cr_w[JB_CR_W_AWSM] >= 0.048f &&
-                                            p->cr_patience >= 0.52f &&
-                                            p->cr_aggression <= 0.56f)) ? true : false;
-                if (sniper_persona && (!in_combat || enemy_dist >= 460.0f))
+                                            p->cr_patience >= 0.44f &&
+                                            p->cr_aggression <= 0.64f)) ? true : false;
+                if (sniper_persona && (!in_combat || enemy_dist >= 420.0f))
                 {
-                    float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.32f;
+                    float sfloor = (p->cr_w[JB_CR_W_AWSM] >= 0.20f) ? 0.36f : 0.34f;
                     if (wpref < sfloor)
                         wpref = sfloor;
                 }

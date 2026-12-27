@@ -6457,10 +6457,13 @@ int main(void)
         assert(jb_can_see_cand(b_ent, &jb_bots[0], e2) == true);
         c3 = g_test_glass_trace_calls;
         assert(c3 > c2);
-        /* Active enemy e1 bypasses pair cache EVERY 40 Hz tick! */
+        /* Active enemy e1 uses tight 0.045s / 12u cache (0.025s hit, 0.050s miss or >12u move miss)! */
         assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
         c4 = g_test_glass_trace_calls;
         level.time += 0.025f;
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
+        assert(g_test_glass_trace_calls == c4); /* Within 0.045s & <=12u -> cache hit! */
+        level.time += 0.025f; /* Total 0.050s >= 0.045s -> fresh trace! */
         assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
         assert(g_test_glass_trace_calls > c4);
         mock_trace_hook = NULL;
@@ -6499,7 +6502,14 @@ int main(void)
         assert(JB_CrashSelectWeapon(b_ent, &jb_bots[0], 620.0f) == true);
         assert(b_ent->client->pers.weapon == FindItem("dragunov"));
 
-        /* 46D: Crash combat jump suppression exempts mandatory VIP/plant portal vaults (<180u) & air_jumping! */
+        /* 46D: Crash combat jump suppression exempts ONLY enclosed VIP jump portals (<140u),
+         * while suppressing generic PLANT/DEFUSE bombsite combat jumps! */
+        jb_nav.num_cr_vip_zones = 1;
+        memset(&jb_nav.cr_vip_zones[0], 0, sizeof(jb_nav.cr_vip_zones[0]));
+        jb_nav.cr_vip_zones[0].enclosed = true;
+        jb_nav.cr_vip_zones[0].num_entries = 1;
+        jb_nav.cr_vip_zones[0].entry_needs_jump[0] = true;
+        VectorSet(jb_nav.cr_vip_zones[0].entry_pos[0], 90.0f, 0.0f, 64.0f);
         jb_bots[0].goal_type = JB_GOAL_CR_VIP_ESCAPE;
         VectorSet(jb_bots[0].goal_pos, 110.0f, 0.0f, 64.0f);
         jb_bots[0].enemy_lost_time = level.time - 0.30f;
@@ -6508,7 +6518,13 @@ int main(void)
         memset(&ucmd46, 0, sizeof(ucmd46));
         ucmd46.upmove = 280;
         JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd46);
-        assert(ucmd46.upmove == 280); /* VIP helicopter vault preserved! */
+        assert(ucmd46.upmove == 280); /* Enclosed VIP helicopter vault preserved! */
+
+        jb_bots[0].goal_type = JB_GOAL_CR_PLANT;
+        memset(&ucmd46, 0, sizeof(ucmd46));
+        ucmd46.upmove = 280;
+        JB_CombatMoveModifier(b_ent, &jb_bots[0], 0.025f, &ucmd46);
+        assert(ucmd46.upmove == 0); /* Generic bombsite combat jump strictly suppressed! */
 
         /* 46E: 40 Hz combat aim flick onset produces crisp human angular accel (>= 2,200 deg/s^2) without snapping */
         jb_bots[0].cur_angles[YAW] = 0.0f;
@@ -6532,12 +6548,91 @@ int main(void)
                c1, c2, c3, peak_40hz_accel);
     }
 
+    /* =========================================================================
+     * TEST 47: Phase 2F — bom_550hope AABB<=32u Merge, Any-Site Plant, 2.5Hz Micro-Tracking & 0.045s Active LOS
+     * ========================================================================= */
+    printf("\n=== TEST 47: Phase 2F — bom_550hope AABB Merge, Any-Site Plant, 2.5Hz Tracking & Active LOS ===\n");
+    {
+        edict_t *b_ent, *e1, *tb1, *tb2, *tb3, *tb_b;
+        jb_crash_sitrep_t sr47;
+        usercmd_t ucmd47;
+        float peak_micro_accel = 0.0f, prev_rate = 0.0f;
+        int tick;
+
+        /* 47A: bom_550hope Site A 3 touching brushes whose outer centers are 190u apart (>160u) MUST merge into 1 Site A
+         * (leaving 2 total sites, NOT 3!), even when outer brush [3] and [595] precede middle bridge [596]! */
+        reset_world(BOMB_MAP);
+        level.time = 560.0f;
+        tb1 = &mock_edicts[20]; tb1->inuse = true; tb1->classname = "trigger_bomb";
+        VectorSet(tb1->absmin, -1984.0f, 640.0f, 0.0f); VectorSet(tb1->absmax, -1884.0f, 740.0f, 96.0f);
+        tb3 = &mock_edicts[21]; tb3->inuse = true; tb3->classname = "trigger_bomb"; /* Outer brush 190u away, listed BEFORE bridge! */
+        VectorSet(tb3->absmin, -1984.0f, 830.0f, 0.0f); VectorSet(tb3->absmax, -1884.0f, 930.0f, 96.0f);
+        tb2 = &mock_edicts[22]; tb2->inuse = true; tb2->classname = "trigger_bomb"; /* Bridge touching both tb1 & tb3! */
+        VectorSet(tb2->absmin, -1984.0f, 736.0f, 0.0f); VectorSet(tb2->absmax, -1884.0f, 834.0f, 96.0f);
+        tb_b = &mock_edicts[23]; tb_b->inuse = true; tb_b->classname = "trigger_bomb"; /* Distant Site B */
+        VectorSet(tb_b->absmin, 600.0f, -200.0f, 0.0f); VectorSet(tb_b->absmax, 740.0f, -60.0f, 96.0f);
+        JB_CrashLevelInit();
+        assert(jb_nav.num_cr_bomb_sites == 2); /* Merged Site A + Site B! */
+        assert(jb_nav.cr_bomb_sites[0].absmin[1] <= 640.0f && jb_nav.cr_bomb_sites[0].absmax[1] >= 930.0f);
+
+        /* 47B: Bomb carrier whose cr_target_site points at Site B walks into Site A -> MUST immediately switch & plant! */
+        b_ent = setup_player(0, 2, true, CRASH_BOMBHOLDER, -1930.0f, 880.0f, 24.0f);
+        equip_weapon(b_ent, "bomb", NULL, 1, 0);
+        b_ent->client->ps.pmove.pm_flags |= PMF_DUCKED;
+        jb_bots[0].goal_type = JB_GOAL_CR_PLANT;
+        jb_bots[0].cr_target_site = 1; /* Pointing at Site B while physically standing in Site A! */
+        JB_CrashBuildSitrep(b_ent, &jb_bots[0], &sr47);
+        memset(&ucmd47, 0, sizeof(ucmd47));
+        assert(JB_CrashApplyObjectiveControls(b_ent, &jb_bots[0], &sr47, 0.1f, &ucmd47) == true);
+        assert(jb_bots[0].cr_target_site == 0);
+        assert(jb_bots[0].cr_planting == true && ucmd47.upmove == -400 && (ucmd47.buttons & BUTTON_ATTACK));
+
+        /* 47C: 40 Hz 2.5 Hz micro-tracking reversal (small 2.2 deg correction) hits >= 2,400 deg/s^2 accel cleanly! */
+        jb_bots[0].cur_angles[YAW] = 0.0f;
+        jb_bots[0].ideal_angles[YAW] = 2.4f;
+        jb_bots[0].yaw_vel = -25.0f;
+        jb_bots[0].ladder_time = 0.0f;
+        jb_bots[0].profile.flick_bias = 0.55f;
+        prev_rate = -25.0f;
+        for (tick = 0; tick < 4; tick++)
+        {
+            float prev = jb_bots[0].cur_angles[YAW];
+            float rate, acc;
+            JB_SmoothAnglesEx(&jb_bots[0], 0.025f, JB_GAZE_COMBAT, 380.0f);
+            rate = JB_AngleDiff(jb_bots[0].cur_angles[YAW], prev) / 0.025f;
+            acc = fabsf(rate - prev_rate) / 0.025f;
+            if (acc > peak_micro_accel) peak_micro_accel = acc;
+            prev_rate = rate;
+        }
+        assert(peak_micro_accel >= 2400.0f && peak_micro_accel <= 9000.0f);
+
+        /* 47D: Active enemy LOS cache invalidates immediately when enemy moves > 12u within 0.025s! */
+        e1 = setup_player(1, 1, false, CRASH_NORMAL, -1600.0f, 880.0f, 24.0f);
+        jb_bots[0].enemy = e1;
+        memset(jb_los_pair_cache, 0, sizeof(jb_los_pair_cache));
+        g_test_glass_blocks = false;
+        g_test_glass_trace_calls = 0;
+        mock_trace_hook = trace_counting_world_glass;
+        assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
+        {
+            int t1 = g_test_glass_trace_calls;
+            level.time += 0.025f;
+            e1->s.origin[1] += 16.0f; /* > 12u -> immediate invalidation! */
+            assert(jb_can_see_cand(b_ent, &jb_bots[0], e1) == true);
+            assert(g_test_glass_trace_calls > t1);
+        }
+        mock_trace_hook = NULL;
+
+        printf("  47 Phase 2F bom_550hope AABB merge (sites=2), any-site immediate plant, 40Hz micro-track (%.0f deg/s^2) & 12u active-LOS: OK!\n",
+               peak_micro_accel);
+    }
+
 #ifdef _WIN32
     printf("\n=== TESTS 23-31 & 34: Live GetGameAPI End-to-End Verification on BOTH Crash DLLs ===\n");
     run_live_dll_suite("JoyBots Crash", "build-crash\\gamex86.dll", true);
     run_live_dll_suite("KPX Crash",     "C:\\Repos\\kpx\\deps\\crash\\build-kpx\\gamex86_kpx.dll", false);
 #endif
 
-    printf("\nALL 46 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
+    printf("\nALL 47 CRASH 0.6 + JOYBOTS & LIVE DUAL-DLL UNIT TESTS PASSED!\n");
     return 0;
 }

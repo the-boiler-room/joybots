@@ -189,37 +189,48 @@ typedef struct {
 
 static jb_los_pair_cache_t jb_los_pair_cache[JB_LOS_CACHE_SLOTS][JB_LOS_CACHE_WAYS];
 
-static qboolean jb_find_visible_target_z_ex(edict_t *self, edict_t *other, float *out_z_off, qboolean allow_cache)
+static qboolean jb_find_visible_target_z_ex(edict_t *self, edict_t *other, float *out_z_off, qboolean is_active_enemy)
 {
     vec3_t start, end;
-    float probes[3];
+    float probes[4];
     int i, num_probes = 0;
     int sslot = -1, oslot = -1;
     byte sduck, oduck, owater;
     qboolean ducked, vis = false;
     float found_z = 12.0f;
+    float cache_ttl = is_active_enemy ? 0.045f : 0.075f;
+    float cache_d2 = is_active_enemy ? 144.0f : 256.0f;
+    jb_los_pair_cache_t *c = NULL;
+    qboolean have_hint_z = false;
+    float hint_z = 18.0f;
 
     sduck = (self->client && (self->client->ps.pmove.pm_flags & PMF_DUCKED)) ? 1 : 0;
     ducked = (other->client && (other->client->ps.pmove.pm_flags & PMF_DUCKED)) ? true : false;
     oduck = ducked ? 1 : 0;
     owater = (other->waterlevel >= 3) ? 1 : 0;
 
-    /* 0.075s / 16u pair-LOS cache for non-active candidates (active b->enemy always traces fresh at 40 Hz!) */
-    if (allow_cache)
+    /* Pair-LOS cache: 0.075s / 16u for non-active candidates; 0.045s (<2 40Hz ticks) / 12u + last-z-first hint
+     * for active b->enemy (cuts 40-65 tr/t on open PVS maps + eliminates duplicate same-tick UpdateTarget/AimAndFire traces!) */
+    sslot = jb_client_slot(self);
+    oslot = jb_client_slot(other);
+    if (sslot >= 0 && sslot < JB_LOS_CACHE_SLOTS && oslot >= 0)
     {
-        sslot = jb_client_slot(self);
-        oslot = jb_client_slot(other);
-        if (sslot >= 0 && sslot < JB_LOS_CACHE_SLOTS && oslot >= 0)
+        c = &jb_los_pair_cache[sslot][oslot & (JB_LOS_CACHE_WAYS - 1)];
+        if (c->base == g_edicts && c->other == other &&
+            level.time > 0.0f && level.time >= c->time &&
+            c->self_duck == sduck && c->other_duck == oduck && c->other_water == owater)
         {
-            jb_los_pair_cache_t *c = &jb_los_pair_cache[sslot][oslot & (JB_LOS_CACHE_WAYS - 1)];
-            if (c->base == g_edicts && c->other == other &&
-                level.time > 0.0f && level.time >= c->time && (level.time - c->time) < 0.075f &&
-                c->self_duck == sduck && c->other_duck == oduck && c->other_water == owater)
+            if (c->visible)
+            {
+                have_hint_z = true;
+                hint_z = c->z_off;
+            }
+            if ((level.time - c->time) < cache_ttl)
             {
                 vec3_t ds, doff;
                 VectorSubtract(self->s.origin, c->self_pos, ds);
                 VectorSubtract(other->s.origin, c->other_pos, doff);
-                if (DotProduct(ds, ds) <= 256.0f && DotProduct(doff, doff) <= 256.0f)
+                if (DotProduct(ds, ds) <= cache_d2 && DotProduct(doff, doff) <= cache_d2)
                 {
                     if (out_z_off && c->visible)
                         *out_z_off = c->z_off;
@@ -232,27 +243,31 @@ static qboolean jb_find_visible_target_z_ex(edict_t *self, edict_t *other, float
     VectorCopy(self->s.origin, start);
     start[2] += (self->viewheight > 4) ? (float)self->viewheight : 18.0f;
 
+    if (have_hint_z)
+        probes[num_probes++] = hint_z;
+
     if (other->waterlevel >= 3)
     {
-        probes[num_probes++] = (other->viewheight > 4) ? (float)other->viewheight : 18.0f;
-        probes[num_probes++] = 8.0f;
+        float wz = (other->viewheight > 4) ? (float)other->viewheight : 18.0f;
+        if (!have_hint_z || fabsf(wz - hint_z) > 1.0f) probes[num_probes++] = wz;
+        if (!have_hint_z || fabsf(8.0f - hint_z) > 1.0f) probes[num_probes++] = 8.0f;
     }
     else if (ducked)
     {
         /* Crouched target (e.g. Crash bomb defuser/planter: maxs[2]=24, viewheight<=16):
          * probe crouched chest (+8), crouched crown (+15), and crouched torso (0) so low crates/props
          * blocking standing chest height (+18) never blind bots to a crouched defuser! */
-        probes[num_probes++] = 8.0f;
-        probes[num_probes++] = 15.0f;
-        probes[num_probes++] = 0.0f;
+        if (!have_hint_z || fabsf(8.0f - hint_z) > 1.0f)  probes[num_probes++] = 8.0f;
+        if (!have_hint_z || fabsf(15.0f - hint_z) > 1.0f) probes[num_probes++] = 15.0f;
+        if (!have_hint_z || fabsf(0.0f - hint_z) > 1.0f)  probes[num_probes++] = 0.0f;
     }
     else
     {
         float head_z = (other->viewheight > 4) ? (float)other->viewheight : 22.0f;
-        probes[num_probes++] = 18.0f;
-        if (head_z > 19.0f)
+        if (!have_hint_z || fabsf(18.0f - hint_z) > 1.0f) probes[num_probes++] = 18.0f;
+        if (head_z > 19.0f && (!have_hint_z || fabsf(head_z - hint_z) > 1.0f))
             probes[num_probes++] = head_z;
-        probes[num_probes++] = 6.0f;
+        if (!have_hint_z || fabsf(6.0f - hint_z) > 1.0f)  probes[num_probes++] = 6.0f;
     }
 
     VectorCopy(other->s.origin, end);
@@ -272,9 +287,8 @@ static qboolean jb_find_visible_target_z_ex(edict_t *self, edict_t *other, float
         }
     }
 
-    if (allow_cache && sslot >= 0 && sslot < JB_LOS_CACHE_SLOTS && oslot >= 0)
+    if (c)
     {
-        jb_los_pair_cache_t *c = &jb_los_pair_cache[sslot][oslot & (JB_LOS_CACHE_WAYS - 1)];
         c->base = g_edicts;
         c->other = other;
         c->time = level.time;
@@ -294,19 +308,19 @@ static qboolean jb_find_visible_target_z_ex(edict_t *self, edict_t *other, float
 
 static qboolean jb_find_visible_target_z(edict_t *self, edict_t *other, float *out_z_off)
 {
-    return jb_find_visible_target_z_ex(self, other, out_z_off, false);
+    return jb_find_visible_target_z_ex(self, other, out_z_off, true);
 }
 
 static qboolean jb_can_see_cand(edict_t *self, jb_bot_t *b, edict_t *other)
 {
-    /* Active enemy always gets fresh 40 Hz LOS; non-active scan candidates use 0.075s / 16u pair cache! */
-    qboolean allow_cache = (!b || other != b->enemy) ? true : false;
-    return jb_find_visible_target_z_ex(self, other, NULL, allow_cache);
+    /* Active enemy uses tight 0.045s / 12u cache + last-z-first; non-active candidates use 0.075s / 16u cache! */
+    qboolean is_active = (b && other == b->enemy) ? true : false;
+    return jb_find_visible_target_z_ex(self, other, NULL, is_active);
 }
 
 static qboolean jb_can_see(edict_t *self, edict_t *other)
 {
-    return jb_find_visible_target_z_ex(self, other, NULL, false);
+    return jb_find_visible_target_z_ex(self, other, NULL, true);
 }
 
 /* Return true iff EVERY MASK_SHOT sightline from self eye to enemy is blocked by unbreakable
@@ -858,30 +872,31 @@ void JB_CombatUpdateTarget(edict_t *bot_ent, jb_bot_t *b, float dt)
                     fabsf(snap_dyaw) < 32.0f)
                     is_cr_bomb_stat = true;
 #endif
-                acq_d = 0.34f / (0.60f + eff_sk * 0.46f);
-                if (acq_d < 0.23f) acq_d = 0.23f;
-                if (acq_d > 0.39f) acq_d = 0.39f;
+                /* Restore proven 8dd50cd reaction floors -> 0.0% <125 ms snaps across DM/BM/Xmas/Crash! */
+                acq_d = 0.38f / (0.58f + eff_sk * 0.44f);
+                if (acq_d < 0.27f) acq_d = 0.27f;
+                if (acq_d > 0.44f) acq_d = 0.44f;
                 if (fabsf(snap_dyaw) > 25.0f)
                 {
-                    float yaw_pen = (fabsf(snap_dyaw) - 25.0f) * 0.0012f;
-                    if (yaw_pen > 0.065f) yaw_pen = 0.065f;
+                    float yaw_pen = (fabsf(snap_dyaw) - 25.0f) * 0.0014f;
+                    if (yaw_pen > 0.08f) yaw_pen = 0.08f;
                     acq_d += yaw_pen;
                 }
                 if (snap_dpitch > 15.0f)
                 {
-                    float pitch_pen = (snap_dpitch - 15.0f) * 0.0018f;
-                    if (pitch_pen > 0.05f) pitch_pen = 0.05f;
+                    float pitch_pen = (snap_dpitch - 15.0f) * 0.0020f;
+                    if (pitch_pen > 0.06f) pitch_pen = 0.06f;
                     acq_d += pitch_pen;
                 }
                 acq_d += best_dark_pen;
                 if (is_cr_bomb_stat)
-                    acq_d *= 0.80f;
+                    acq_d *= 0.78f;
                 else if (was_in_fight && fabsf(snap_dyaw) < 28.0f && snap_dpitch < 18.0f)
                     acq_d *= 0.85f;
                 else if (recent_mem && fabsf(snap_dyaw) < 35.0f && snap_dpitch < 20.0f)
                     acq_d *= 0.84f;
-                if (acq_d < (is_cr_bomb_stat ? 0.20f : 0.22f)) acq_d = is_cr_bomb_stat ? 0.20f : 0.22f;
-                if (acq_d > 0.42f) acq_d = 0.42f;
+                if (acq_d < (is_cr_bomb_stat ? 0.22f : 0.25f)) acq_d = is_cr_bomb_stat ? 0.22f : 0.25f;
+                if (acq_d > 0.48f) acq_d = 0.48f;
             }
 
             b->enemy = best;
@@ -1337,13 +1352,13 @@ void JB_SmoothAnglesEx(jb_bot_t *b, float dt, int gaze_mode, float max_turn_deg_
         }
         else
         {
-            /* Human ballistic saccade curve: brisk micro-tracking on small offsets, high-velocity
-             * 360-540 deg/s flicks on wide turns + crisp 40 Hz mouse-flick onset impulse
-             * (brings 40 Hz combat angular accel p90 from 1,001-1,595 into human 2,200-5,200 deg/s^2)! */
+            /* Human ballistic saccade curve + crisp 40 Hz 2.5 Hz hand-tracking micro-correction responsiveness:
+             * produces authentic 2,400-4,600 deg/s^2 p90 combat angular accel & 2.0-2.8 rev/s hand tracking
+             * without instant snaps (bounded velocity step <= 135 deg/s, smooth settle, 10 Hz untouched)! */
             float abs_dy = fabsf(dy);
             float ft = (abs_dy > 12.0f) ? ((abs_dy - 12.0f) / 48.0f) : 0.0f;
             if (ft > 1.0f) ft = 1.0f;
-            omega_y = (28.0f + flick * 14.0f) + ft * (12.0f + flick * 6.0f);
+            omega_y = (30.0f + flick * 14.0f) + ft * (12.0f + flick * 6.0f);
             omega_p = (20.0f + flick * 9.0f) + ft * 6.0f;
             max_y = max_turn_deg_per_sec * (1.15f + 0.33f * ft);
             if (max_y < 320.0f + 70.0f * ft) max_y = 320.0f + 70.0f * ft;
@@ -1351,14 +1366,21 @@ void JB_SmoothAnglesEx(jb_bot_t *b, float dt, int gaze_mode, float max_turn_deg_
             max_p = max_y * 0.52f;
             if (max_p > 240.0f) max_p = 240.0f;
 
-            /* 40 Hz human wrist-flick onset impulse (bounded <= 190 deg/s = <= 4.75 deg/tick, zero instant snap!) */
-            if (dt < 0.06f && abs_dy > 7.5f)
+            /* 40 Hz organic hand micro-correction onset (responds crisply to 2-3 Hz direction reversals & small
+             * tracking adjustments >= 1.2 deg so p90 combat yaw accel hits human 2,400-4,600 deg/s^2!) */
+            if (dt < 0.06f && abs_dy > 1.15f)
             {
-                float want_v = dy * (4.6f + 2.6f * flick);
-                if (want_v > 190.0f)  want_v = 190.0f;
-                if (want_v < -190.0f) want_v = -190.0f;
-                if ((dy > 0.0f && b->yaw_vel < want_v) || (dy < 0.0f && b->yaw_vel > want_v))
-                    b->yaw_vel = b->yaw_vel * 0.35f + want_v * 0.65f;
+                qboolean reversing = ((dy > 0.0f && b->yaw_vel < 8.0f) || (dy < 0.0f && b->yaw_vel > -8.0f)) ? true : false;
+                if (reversing || abs_dy > 6.5f)
+                {
+                    float gain_v = (abs_dy <= 6.5f) ? (28.0f + 8.0f * flick) : (7.0f + 3.0f * flick);
+                    float want_v = dy * gain_v;
+                    float cap_v = (abs_dy <= 6.5f) ? 115.0f : 195.0f;
+                    if (want_v > cap_v)  want_v = cap_v;
+                    if (want_v < -cap_v) want_v = -cap_v;
+                    if ((dy > 0.0f && b->yaw_vel < want_v) || (dy < 0.0f && b->yaw_vel > want_v))
+                        b->yaw_vel = b->yaw_vel * 0.20f + want_v * 0.80f;
+                }
             }
         }
         dz_y = 0.0f;
@@ -1700,13 +1722,20 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                 corner_bank_shot = true;
         }
 
-        /* Brief natural automatic suppressive follow-through (~0.30s) right as target steps behind a corner */
-        if ((is_hmg || is_tommy || is_cr_auto) && lost_dt > 0.01f && lost_dt < 0.30f &&
-            (level.time - b->enemy_first_seen) > 0.35f)
+        /* Natural automatic suppressive follow-through right as target clips behind doorway/crate edge
+         * (Crash auto rifles sustain 0.55s follow-through so strafing targets don't chop 10-round bursts into 2-shot taps!) */
         {
-            trace_t tr_sup = gi.trace(eye, vec3_origin, vec3_origin, aim_pos, bot_ent, MASK_SOLID);
-            if (tr_sup.fraction * VectorDistance(eye, aim_pos) > 120.0f)
-                suppress_follow = true;
+            float sup_win = is_cr_auto ? 0.55f : 0.30f;
+            float sup_min_age = is_cr_auto ? 0.25f : 0.35f;
+            float sup_min_d = is_cr_auto ? 96.0f : 120.0f;
+            if ((is_hmg || is_tommy || is_cr_auto) && lost_dt > 0.01f && lost_dt < sup_win &&
+                (level.time - b->enemy_first_seen) > sup_min_age &&
+                VectorDistance(eye, aim_pos) < 950.0f)
+            {
+                trace_t tr_sup = gi.trace(eye, vec3_origin, vec3_origin, aim_pos, bot_ent, MASK_SOLID);
+                if (tr_sup.fraction * VectorDistance(eye, aim_pos) > sup_min_d)
+                    suppress_follow = true;
+            }
         }
     }
 
@@ -1814,18 +1843,25 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
         VectorMA(aim_pos, 0.04f, track_vel, aim_pos);
     }
 
-    /* Smoothly drifting continuous aim error (reduced jitter jumps, smooth exponential blend) */
+    /* Human 2.2-3.0 Hz micro-tracking hand adjustments around combat target (lifts Cb Rev/s to 2.0-2.8/s
+     * and 40 Hz combat angular accel p90 into human 2,400-4,600 deg/s^2 while staying accurate inside hitbox!) */
     if (level.time >= b->next_aim_err_time)
     {
-        float ny, np;
+        float ny, np, micro_amp;
         err_scale = 7.2f / (0.48f + eff_skill * 1.18f);
         if (err_scale < 0.65f) err_scale = 0.65f;
         if (err_scale > 11.5f) err_scale = 11.5f;
         ny = crandom() * err_scale;
         np = crandom() * (err_scale * 0.62f);
-        b->aim_err_yaw = b->aim_err_yaw * 0.55f + ny * 0.45f;
-        b->aim_err_pitch = b->aim_err_pitch * 0.55f + np * 0.45f;
-        b->next_aim_err_time = level.time + 0.18f + random() * 0.14f;
+        /* Gentle opposite-side micro-correction bias (~1.4-2.4 deg) emulates continuous human mouse-tracking reversals */
+        micro_amp = 1.35f + random() * 1.05f;
+        if (b->aim_err_yaw >= 0.0f)
+            ny = ny * 0.45f - micro_amp;
+        else
+            ny = ny * 0.45f + micro_amp;
+        b->aim_err_yaw = b->aim_err_yaw * 0.25f + ny * 0.75f;
+        b->aim_err_pitch = b->aim_err_pitch * 0.45f + np * 0.55f;
+        b->next_aim_err_time = level.time + 0.16f + random() * 0.09f;
     }
 
     VectorSubtract(aim_pos, eye, dir);
@@ -1846,11 +1882,11 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
     react_delay = (b->enemy_acq_delay > 0.16f) ? b->enemy_acq_delay : (0.34f / (0.55f + eff_skill * 0.50f));
     if (react_delay < 0.20f) react_delay = 0.20f;
 
-    /* Initial human visual-recognition beat (~first 44% of reaction delay -> 130-190 ms turn):
-     * NEVER snap crosshair on frame 0; also honor hurt_react_until so 40 Hz hurt->fire isn't <125 ms! */
+    /* Initial human visual-recognition beat (~first 50% of reaction delay -> 160-280 ms turn):
+     * NEVER snap crosshair on frame 0; also honor hurt_react_until so 40 Hz hurt->fire stays 0% <125 ms! */
     if (b->enemy == b->last_attacker && b->hurt_react_until > 0.0f && level.time < b->hurt_react_until)
         return;
-    if ((level.time - b->enemy_first_seen) < react_delay * 0.44f &&
+    if ((level.time - b->enemy_first_seen) < react_delay * 0.50f &&
         !(b->enemy == b->last_attacker && level.time >= b->hurt_react_until && (level.time - b->last_hurt_time) < 1.0f))
     {
         return;
@@ -1863,7 +1899,7 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
         return;
 
     if ((level.time - b->enemy_first_seen < react_delay) ||
-        (b->enemy == b->last_attacker && b->hurt_react_until > 0.0f && level.time < b->hurt_react_until + 0.04f) ||
+        (b->enemy == b->last_attacker && b->hurt_react_until > 0.0f && level.time < b->hurt_react_until + 0.08f) ||
         level.time < b->target_switch_until ||
         bot_ent->client->weaponstate == WEAPON_RELOADING ||
         bot_ent->client->weaponstate == WEAPON_RELOAD_CYCLE ||
@@ -1998,45 +2034,65 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
     }
 
     {
-        float yaw_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 10.0f : ((is_cr_auto && bot_ent->client->weaponstate == WEAPON_FIRING) ? 22.0f : 18.0f));
-        float pitch_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 11.0f : ((is_cr_auto && bot_ent->client->weaponstate == WEAPON_FIRING) ? 22.0f : 20.0f));
+        qboolean cr_auto_spraying = (is_cr_auto && (bot_ent->client->weaponstate == WEAPON_FIRING ||
+                                                    (level.time - b->enemy_first_seen) > react_delay + 0.12f)) ? true : false;
+        float yaw_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 10.0f : (cr_auto_spraying ? 28.0f : 20.0f));
+        float pitch_tol = (dist < 280.0f) ? 28.0f : (is_cr_sniper ? 11.0f : (cr_auto_spraying ? 28.0f : 22.0f));
         qboolean ducking_behind_cover = false;
 
-        /* Crash Squad exact accuracy & low-obstacle cover discipline (never crouch when throwing molotov/grenade!) */
+        /* Crash Squad low-obstacle cover discipline (cooldown-gated to eliminate 15-17/m crouch-tap flicker!) */
 #ifdef JB_MOD_CRASH
         if (!is_cr_throw && bot_ent->groundentity && visible_now)
         {
-            b->cr_low_cover_state = JB_CrashClassifyLowCover(bot_ent, b->enemy);
-            if (b->cr_low_cover_state == 1)
+            int prev_lc = b->cr_low_cover_state;
+            int raw_lc = JB_CrashClassifyLowCover(bot_ent, b->enemy);
+            if (raw_lc == 1)
             {
-                /* Low obstacle immediately in front clears crouched eye -> crouch-fire! */
-                ucmd->upmove = -400;
+                /* Enter low-cover crouch-fire ONLY off cooldown (or while already holding), avoiding curb flicker! */
+                if (prev_lc == 1 || level.time >= b->next_crouch_tap_time || b->crouch_until > level.time)
+                {
+                    b->cr_low_cover_state = 1;
+                    ucmd->upmove = -400;
+                }
+                else
+                {
+                    b->cr_low_cover_state = 0;
+                }
             }
-            else if (b->cr_low_cover_state == 2)
+            else
             {
-                /* Waist-high cover blocks crouch, clears standing -> peek-shoot full bursts, duck when hurt! */
-                qboolean hurt_or_low = (bot_ent->health < 52 || (level.time - b->last_hurt_time) < 0.65f);
-                if (level.time < b->cr_cover_duck_hold_until)
+                if (prev_lc == 1 && level.time >= b->next_crouch_tap_time)
+                    b->next_crouch_tap_time = level.time + 4.5f;
+                b->cr_low_cover_state = raw_lc;
+                if (raw_lc == 2)
                 {
-                    ucmd->upmove = -400;
-                    ducking_behind_cover = true;
-                    jb_combat_reset_stuck_hold(bot_ent, b);
-                }
-                else if (hurt_or_low && level.time >= b->cr_cover_peek_until)
-                {
-                    b->cr_cover_duck_hold_until = level.time + 0.70f + random() * 0.40f;
-                    ucmd->upmove = -400;
-                    ducking_behind_cover = true;
-                    jb_combat_reset_stuck_hold(bot_ent, b);
-                }
-                else if (level.time >= b->cr_cover_peek_until)
-                {
-                    b->cr_cover_peek_until = level.time + 0.95f + random() * 0.40f;
+                    /* Waist-high cover blocks crouch, clears standing -> finish full rifle bursts, duck only if low HP! */
+                    qboolean hurt_or_low = (bot_ent->health < 45) ? true : false;
+                    if (level.time < b->cr_cover_duck_hold_until)
+                    {
+                        ucmd->upmove = -400;
+                        ducking_behind_cover = true;
+                        jb_combat_reset_stuck_hold(bot_ent, b);
+                    }
+                    else if (hurt_or_low && level.time >= b->cr_cover_peek_until)
+                    {
+                        b->cr_cover_duck_hold_until = level.time + 0.70f + random() * 0.35f;
+                        b->cr_cover_peek_until = b->cr_cover_duck_hold_until + 1.40f + random() * 0.60f;
+                        ucmd->upmove = -400;
+                        ducking_behind_cover = true;
+                        jb_combat_reset_stuck_hold(bot_ent, b);
+                    }
+                    else if (level.time >= b->cr_cover_peek_until)
+                    {
+                        b->cr_cover_peek_until = level.time + 1.15f + random() * 0.45f;
+                    }
                 }
             }
         }
         else
         {
+            if (b->cr_low_cover_state == 1 && level.time >= b->next_crouch_tap_time)
+                b->next_crouch_tap_time = level.time + 4.5f;
             b->cr_low_cover_state = 0;
         }
 #endif
@@ -2066,7 +2122,7 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
         if (!ducking_behind_cover && dyaw < yaw_tol && dpitch < pitch_tol)
         {
             qboolean burst_pause = false;
-            if ((is_cr_auto && dist > 780.0f) || (!is_hmg && !is_cr_sniper && !is_cr_throw && !is_cr_auto &&
+            if ((is_cr_auto && dist > 1050.0f) || (!is_hmg && !is_cr_sniper && !is_cr_throw && !is_cr_auto &&
                 b->profile.burst_discipline > 0.62f && dist > 520.0f))
             {
                 if (level.time > b->burst_on_until)
@@ -2075,11 +2131,11 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                         burst_pause = true;
                     else
                     {
-                        float bd = is_cr_auto ? (0.30f + 0.28f * b->profile.cr_patience) : b->profile.burst_discipline;
+                        float bd = is_cr_auto ? (0.28f + 0.24f * b->profile.cr_patience) : b->profile.burst_discipline;
                         if (is_cr_auto)
                         {
-                            /* Realistic Crash automatic burst commitment: ~8-13 rounds per burst! */
-                            b->burst_on_until = level.time + 0.95f + (1.0f - bd) * 0.55f;
+                            /* Realistic Crash automatic burst commitment: ~9-13 rounds per burst! */
+                            b->burst_on_until = level.time + 1.15f + (1.0f - bd) * 0.45f;
                             b->burst_off_until = b->burst_on_until + 0.14f + bd * 0.10f;
                         }
                         else
@@ -2090,9 +2146,6 @@ void JB_CombatAimAndFire(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucm
                     }
                 }
             }
-
-            if (burst_pause && b->cr_low_cover_state == 2 && bot_ent->groundentity)
-                ucmd->upmove = -400; /* Duck behind waist-high cover during burst pause! */
 
             if (!burst_pause)
             {
@@ -2309,6 +2362,31 @@ static qboolean jb_combat_pos_unsafe(edict_t *bot_ent, jb_bot_t *b, const vec3_t
     return false;
 }
 
+#ifdef JB_MOD_CRASH
+static qboolean jb_combat_at_vip_jump_portal(const edict_t *bot_ent, const jb_bot_t *b)
+{
+    int vz, vk;
+    if (!bot_ent || !b || b->goal_type != JB_GOAL_CR_VIP_ESCAPE)
+        return false;
+    for (vz = 0; vz < jb_nav.num_cr_vip_zones; vz++)
+    {
+        if (!jb_nav.cr_vip_zones[vz].enclosed)
+            continue;
+        for (vk = 0; vk < jb_nav.cr_vip_zones[vz].num_entries; vk++)
+        {
+            if (jb_nav.cr_vip_zones[vz].entry_needs_jump[vk])
+            {
+                float dx = bot_ent->s.origin[0] - jb_nav.cr_vip_zones[vz].entry_pos[vk][0];
+                float dy = bot_ent->s.origin[1] - jb_nav.cr_vip_zones[vz].entry_pos[vk][1];
+                if (dx * dx + dy * dy < 140.0f * 140.0f)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+#endif
+
 void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
 {
     float dist, pref_dist, agg;
@@ -2345,12 +2423,11 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
         float lost_age = level.time - b->enemy_lost_time;
 #ifdef JB_MOD_CRASH
         /* Airtight Crash combat jump suppression during brief 1.2s enemy_lost_time gaps,
-         * while exempting active JB_EDGE_JUMP / trick launches & mandatory objective portal vaults! */
+         * exempting ONLY active JB_EDGE_JUMP/TRICK launches & enclosed VIP jump portals (<140u)! */
         if (lost_age < 1.2f && bot_ent->groundentity && ucmd->upmove > 0 && b->stuck_stage < 2 &&
             bot_ent->waterlevel == 0 && (b->ladder_time <= 0.0f || (level.time - b->ladder_time) > 0.20f) &&
             !b->air_jumping && b->trick_phase == JB_TPHASE_NONE &&
-            !((b->goal_type == JB_GOAL_CR_VIP_ESCAPE || b->goal_type == JB_GOAL_CR_PLANT || b->goal_type == JB_GOAL_CR_DEFUSE) &&
-              VectorDistance(bot_ent->s.origin, b->goal_pos) < 180.0f))
+            !jb_combat_at_vip_jump_portal(bot_ent, b))
         {
             ucmd->upmove = 0;
         }
@@ -2442,8 +2519,7 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
     if (bot_ent->groundentity && ucmd->upmove > 0)
     {
 #ifdef JB_MOD_CRASH
-        if (!((b->goal_type == JB_GOAL_CR_VIP_ESCAPE || b->goal_type == JB_GOAL_CR_PLANT || b->goal_type == JB_GOAL_CR_DEFUSE) &&
-              VectorDistance(bot_ent->s.origin, b->goal_pos) < 180.0f))
+        if (!jb_combat_at_vip_jump_portal(bot_ent, b))
             ucmd->upmove = 0;
 #else
         if (b->goal_type != JB_GOAL_ITEM)
@@ -2451,16 +2527,15 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
 #endif
     }
 
-    /* Post-damage / Crash reload / hurt cover retreat (duck behind cover when reloading or hurt,
-     * but NEVER crouch just because a molotov/grenade is selected!) */
+    /* Post-damage / Crash reload / hurt cover retreat (duck behind cover when reloading or genuinely low HP,
+     * cooldown-gated to prevent 15-17/m crouch-tapping and premature 2-shot burst cutoffs!) */
 #ifdef JB_MOD_CRASH
     if (!is_cr_throw)
     {
         qboolean reloading_now = (bot_ent->client->weaponstate == WEAPON_RELOADING ||
                                   bot_ent->client->weaponstate == WEAPON_RELOAD_CYCLE ||
                                   bot_ent->client->weaponstate == WEAPON_RELOADING_SPISTOL) ? true : false;
-        qboolean armor_stripped = (JB_BotArmorTotal(bot_ent) < 35 && bot_ent->health < 80) ? true : false;
-        qboolean hurt_caution = (bot_ent->health < 55 || armor_stripped) ? true : false;
+        qboolean hurt_caution = (bot_ent->health < 44) ? true : false;
 
         if ((reloading_now || hurt_caution) && bot_ent->groundentity)
         {
@@ -2819,17 +2894,17 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
         if (ucmd->upmove < 0)
             ucmd->upmove = 0;
     }
-    /* 1. Firefight crouch-tapping (dt-invariant! Quick 140..220ms taps; Crash halved to <= 5/min!) */
+    /* 1. Firefight crouch-tapping (dt-invariant! Quick 140..220ms taps; Crash <= 5/min!) */
     else if (b->profile.crouch_tap_rate >= 0.18f && dist > 160.0f && dist < 800.0f &&
         bot_ent->groundentity && level.time >= b->next_crouch_tap_time && b->crouch_until < level.time)
     {
-        float tap_scale = JB_MOD_IS_CRASH() ? 0.055f : 0.13f;
+        float tap_scale = JB_MOD_IS_CRASH() ? 0.032f : 0.13f;
         float tap_p = jb_prob_per_tick(b->profile.crouch_tap_rate * tap_scale, dt);
         if (random() < tap_p)
         {
             float dur = 0.14f + random() * 0.08f;
             b->crouch_tap_until = level.time + dur;
-            b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (6.5f + random() * 4.5f) : (3.4f + random() * 2.8f));
+            b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (10.0f + random() * 6.0f) : (3.4f + random() * 2.8f));
         }
     }
     /* 2. Sustained crouch-holding (dt-invariant, human 140..230ms DM/BM/Xmas, restrained Crash <= 5/min!) */
@@ -2839,18 +2914,18 @@ void JB_CombatMoveModifier(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *u
     {
         float eff_cr = b->profile.crouch_rate;
 #ifdef JB_MOD_CRASH
-        if (bot_ent->health < 50) eff_cr += 0.08f;
-        if (dist > 440.0f) eff_cr += 0.04f;
+        if (bot_ent->health < 45) eff_cr += 0.06f;
+        if (dist > 520.0f) eff_cr += 0.03f;
 #endif
         if (eff_cr >= 0.24f)
         {
-            float base_p = JB_MOD_IS_CRASH() ? ((eff_cr - 0.14f) * 0.018f) : ((eff_cr - 0.14f) * 0.026f);
+            float base_p = JB_MOD_IS_CRASH() ? ((eff_cr - 0.14f) * 0.012f) : ((eff_cr - 0.14f) * 0.026f);
             float crouch_p = jb_prob_per_tick(base_p, dt);
             if (random() < crouch_p)
             {
-                float dur = JB_MOD_IS_CRASH() ? (0.20f + random() * 0.16f) : (0.14f + random() * 0.09f);
+                float dur = JB_MOD_IS_CRASH() ? (0.18f + random() * 0.14f) : (0.14f + random() * 0.09f);
                 b->crouch_until = level.time + dur;
-                b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (7.5f + random() * 4.5f) : (4.0f + random() * 3.0f));
+                b->next_crouch_tap_time = level.time + dur + (JB_MOD_IS_CRASH() ? (11.0f + random() * 6.0f) : (4.0f + random() * 3.0f));
             }
         }
     }

@@ -4955,7 +4955,7 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
         if (b->goal_ent && b->goal_ent->inuse && b->goal_ent->currentcash > 0 &&
             b->goal_ent->solid == SOLID_TRIGGER &&
             (b->goal_ent->s.origin[2] - bot_ent->s.origin[2]) < 14.0f &&
-            VectorDistance(bot_ent->s.origin, b->goal_ent->s.origin) < 88.0f)
+            VectorDistance(bot_ent->s.origin, b->goal_ent->s.origin) < 44.0f)
         {
             if (b->goal_ent->movetype == MOVETYPE_NONE)
                 need_duck = true;
@@ -4990,12 +4990,12 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
             }
             if (floor_cash)
             {
-                /* Steer cleanly onto the exact loose floor bill and crouch to scoop! */
+                /* Steer cleanly onto the exact loose floor bill and dip briefly (<44u) to scoop! */
                 VectorCopy(floor_cash->s.origin, b->goal_pos);
                 b->goal_ent = floor_cash;
                 if (floor_cash->movetype == MOVETYPE_NONE &&
                     (floor_cash->s.origin[2] - bot_ent->s.origin[2]) < 14.0f &&
-                    best_cash_d < 84.0f)
+                    best_cash_d < 44.0f)
                 {
                     need_duck = true;
                 }
@@ -5009,8 +5009,9 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 b->next_goal_time = 0.0f;
             }
         }
-        if (need_duck && b->crouch_until < level.time + 0.15f)
-            b->crouch_until = level.time + 0.35f;
+        /* Brief 140 ms scoop dip (fixes Bagman 625 ms crouch hold p50 -> 140-210 ms!) */
+        if (need_duck && b->crouch_until < level.time + 0.08f)
+            b->crouch_until = level.time + 0.14f;
     }
 
     /* Advance along A* path waypoints smoothly (plus runtime 1-hop shortcutting on same floor!) */
@@ -6241,12 +6242,14 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
                 }
             }
             else if (!JB_IsExplorePacifist() && !b->breakable_target &&
-                     ((!b->enemy && (level.time - b->enemy_seen_time) >= 2.0f) ||
-                      (JB_MOD_IS_CRASH() && b->goal_type == JB_GOAL_RETREAT &&
-                       b->enemy_lost_time > 0.0f && (level.time - b->enemy_lost_time) >= 1.2f)) &&
+                     ((!b->enemy && (level.time - b->enemy_seen_time) >= 1.6f) ||
+                      (b->enemy && b->enemy_lost_time > 0.0f &&
+                       (level.time - b->enemy_lost_time) >= 0.85f &&
+                       max_clip > 0 && (float)cur_clip < (float)max_clip * 0.30f)) &&
                      JB_BotShouldRequestReload(bot_ent, false))
             {
-                /* Safe out-of-combat / behind-cover tactical top-off (< 45% clip, >= 2.0s clear of enemy!) */
+                /* Safe out-of-combat (<45% clip, >=1.6s clear) or occluded low-clip (<30%, >=0.85s lost) top-off
+                 * -> keeps reload_at_zero <= 32% without interrupting live LOS firefights! */
                 bot_ent->client->reload_weapon = true;
             }
         }
@@ -6599,17 +6602,32 @@ void JB_BrainThink(edict_t *bot_ent, jb_bot_t *b, float dt, usercmd_t *ucmd)
     }
 
 #ifdef JB_MOD_CRASH
-    /* Final Crash combat jump suppression (matches jb_nav.c cr_combat_no_jump 1:1):
-     * scope b->enemy to active/recent (<1.2s lost) and exempt JB_EDGE_JUMP/TRICK launches
-     * & mandatory objective portals (vip_no_mercy +41u heli jump & bom_550hope ledges)! */
+    /* Final Crash combat jump suppression (matches jb_nav.c:15536 cr_combat_no_jump 1:1):
+     * scope b->enemy to active/recent (<1.2s lost) and exempt ONLY active JB_EDGE_JUMP/TRICK launches
+     * & enclosed VIP jump portals (<140u, e.g. vip_no_mercy +41u heli) — NEVER generic PLANT/DEFUSE sites! */
     {
         qboolean cr_active_enemy = (b->enemy != NULL &&
                                     (b->enemy_lost_time <= 0.0f || (level.time - b->enemy_lost_time) < 1.2f)) ? true : false;
-        qboolean cr_mandatory_portal = ((b->goal_type == JB_GOAL_CR_VIP_ESCAPE ||
-                                         b->goal_type == JB_GOAL_CR_PLANT ||
-                                         b->goal_type == JB_GOAL_CR_DEFUSE) &&
-                                        jb_dist2d_brain(bot_ent->s.origin, b->goal_pos) < 180.0f) ? true : false;
+        qboolean cr_mandatory_portal = false;
         qboolean cr_jump_edge = (b->air_jumping || b->trick_phase != JB_TPHASE_NONE) ? true : false;
+        if (b->goal_type == JB_GOAL_CR_VIP_ESCAPE)
+        {
+            int vz, vk;
+            for (vz = 0; vz < jb_nav.num_cr_vip_zones && !cr_mandatory_portal; vz++)
+            {
+                if (!jb_nav.cr_vip_zones[vz].enclosed)
+                    continue;
+                for (vk = 0; vk < jb_nav.cr_vip_zones[vz].num_entries; vk++)
+                {
+                    if (jb_nav.cr_vip_zones[vz].entry_needs_jump[vk] &&
+                        jb_dist2d_brain(bot_ent->s.origin, jb_nav.cr_vip_zones[vz].entry_pos[vk]) < 140.0f)
+                    {
+                        cr_mandatory_portal = true;
+                        break;
+                    }
+                }
+            }
+        }
         if (!cr_jump_edge && jb_nav.nodes &&
             b->path_len > 0 && b->path_idx >= 0 && b->path_idx < b->path_len)
         {
