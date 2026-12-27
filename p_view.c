@@ -1103,6 +1103,8 @@ void G_SetClientEffects (edict_t *ent)
 
 	if (deathmatch_value && teamplay->value && ent->client->pers.bagcash)
 		ent->s.renderfx2 |= RF2_MONEYBAG;
+	else
+		ent->s.renderfx2 &= ~RF2_MONEYBAG;
 
 	if (no_shadows->value)
 		ent->s.renderfx2 |= RF2_NOSHADOW;
