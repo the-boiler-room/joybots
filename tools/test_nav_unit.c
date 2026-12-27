@@ -4131,8 +4131,8 @@ int main(void)
         assert(launched == 1);
         assert(sb.strafe_jump_until > level.time);
 
-        /* Once airborne during strafe-jump: emits exact Kingpin PM_AirAccelerate wishdir (dot(vel,wish) < 30!)
-         * at BOTH 40 Hz and 10 Hz with smooth yaw lead! */
+        /* Once airborne during strafe-jump: emits gaze-compensated Kingpin PM_AirAccelerate wishdir
+         * (dot(vel, reconstructed_wish) in [0, 30) after post-steer gaze turn!) at BOTH 40 Hz and 10 Hz! */
         bot_e->groundentity = NULL;
         level.time += 0.05f;
         bot_e->s.origin[0] += 14.5f;
@@ -4142,19 +4142,41 @@ int main(void)
         assert(fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) > 5.0f &&
                fabsf(JB_AngleDiff(sb.ideal_angles[YAW], 0.0f)) < 25.0f);
         {
-            vec3_t wv;
+            vec3_t pa, pf, pr, wv;
+            float gstep = JB_AngleDiff(sb.ideal_angles[YAW], sb.cur_angles[YAW]) * 0.25f;
             float wlen, cur_spd;
-            /* cur_angles=(0,0,0): fwd=(+1,0,0), right=(0,-1,0) */
-            VectorSet(wv, (float)ucmd.forwardmove, -(float)ucmd.sidemove, 0.0f);
+            if (gstep > 4.5f) gstep = 4.5f;
+            if (gstep < -4.5f) gstep = -4.5f;
+            VectorSet(pa, 0.0f, JB_AngleMod(sb.cur_angles[YAW] + gstep), 0.0f);
+            AngleVectors(pa, pf, pr, NULL);
+            wv[0] = pf[0] * (float)ucmd.forwardmove + pr[0] * (float)ucmd.sidemove;
+            wv[1] = pf[1] * (float)ucmd.forwardmove + pr[1] * (float)ucmd.sidemove;
+            wv[2] = 0.0f;
             wlen = VectorNormalize(wv);
             assert(wlen >= 280.0f);
             cur_spd = DotProduct(bot_e->velocity, wv);
             assert(cur_spd >= 0.0f && cur_spd < 29.0f); /* PM_AirAccelerate GUARANTEED addspeed > 0 at 40 Hz! */
         }
-        /* Same check at 10 Hz (dt=0.10f): u_targ == 0 -> pure ~90 deg side strafe for full +9 u/s/hop! */
+        /* Same gaze-compensated check at 10 Hz (dt=0.10f): post-gaze wishdir stays strictly < 90 deg (no braking!) */
         memset(&ucmd, 0, sizeof(ucmd));
         JB_NavSteer(bot_e, &sb, 0.10f, far_goal, true, &ucmd, wm);
-        assert(abs(ucmd.sidemove) >= 310 && abs(ucmd.forwardmove) <= 15 && ucmd.upmove == 0);
+        assert(abs(ucmd.sidemove) >= 280 && ucmd.upmove == 0);
+        {
+            vec3_t pa, pf, pr, wv;
+            float gstep = JB_AngleDiff(sb.ideal_angles[YAW], sb.cur_angles[YAW]);
+            float wlen, cur_spd;
+            if (gstep > 18.0f) gstep = 18.0f;
+            if (gstep < -18.0f) gstep = -18.0f;
+            VectorSet(pa, 0.0f, JB_AngleMod(sb.cur_angles[YAW] + gstep), 0.0f);
+            AngleVectors(pa, pf, pr, NULL);
+            wv[0] = pf[0] * (float)ucmd.forwardmove + pr[0] * (float)ucmd.sidemove;
+            wv[1] = pf[1] * (float)ucmd.forwardmove + pr[1] * (float)ucmd.sidemove;
+            wv[2] = 0.0f;
+            wlen = VectorNormalize(wv);
+            assert(wlen >= 280.0f);
+            cur_spd = DotProduct(bot_e->velocity, wv);
+            assert(cur_spd >= 0.0f && cur_spd < 15.0f); /* Exact 10 Hz peak air-accel with ZERO post-gaze braking! */
+        }
 
         /* Combat enemy present: NEVER triggers open-corridor strafe-jump spam */
         bot_e->groundentity = &g_t40_world_ent;
@@ -4566,8 +4588,125 @@ int main(void)
         printf("  52 Phase 2D-nav (rim-hover escape, hurt-box cache bypass, crusher func_timer, >=320u box-escape): OK!\n");
     }
 
+    /* =====================================================================
+     * TEST 53: Phase 2E-nav — Asymmetric Crouch Lock (0.12s/0.32s), 10 Hz -80 u/s
+     *          Airborne Hover-Stall + push_pad_ignore_until, 280 u/s Sprint BOX_TRAP
+     *          Suppression, DelayedUse Laser Prediction & Forward-Hemisphere Hurt Bypass
+     * ===================================================================== */
+    printf("\n=== UNIT TEST 53: Phase 2E-nav Asymmetric Crouch, 10Hz Hover-Stall, Sprint BOX_TRAP & Laser Prediction ===\n");
+    {
+        edict_t *bot_e = &mock_edicts[1];
+        edict_t *hurt_e = &mock_edicts[15];
+        edict_t *delay_e = &mock_edicts[16];
+        static jb_bot_t b2e;
+        usercmd_t ucmd;
+        vec3_t wm;
+        int tick, n_rim;
+
+        memset(mock_edicts, 0, sizeof(mock_edicts));
+        memset(mock_clients, 0, sizeof(mock_clients));
+        memset(&b2e, 0, sizeof(b2e));
+        g_edicts = mock_edicts;
+        globals.num_edicts = 24;
+        mock_num_boxes = 0;
+        cvar_game.string = tmpdir;
+        cvar_teamplay.value = 0.0f;
+
+        bot_e->inuse = true; bot_e->health = 100; bot_e->client = &mock_clients[0];
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->mins, -16, -16, -24); VectorSet(bot_e->maxs, 16, 16, 48);
+        b2e.active = true; b2e.profile.move_pace = 1.0f;
+        JB_ResetHumanMoveLimits(&b2e);
+
+        /* 53A: Asymmetric crouch lock: 0.12s release (1->0) succeeds, 0.32s re-crouch (0->1) blocks spam! */
+        level.time = 900.00f;
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(bot_e, &b2e, 0.025f, &ucmd);
+        assert(ucmd.upmove == -200);
+        level.time = 900.14f; /* 0.14s >= 0.12s -> micro-duck releases cleanly! */
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = 0;
+        JB_ApplyHumanMovementLimits(bot_e, &b2e, 0.025f, &ucmd);
+        assert(ucmd.upmove == 0);
+        level.time = 900.34f; /* 0.20s after stand (< 0.32s re-crouch floor) -> spam blocked! */
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(bot_e, &b2e, 0.025f, &ucmd);
+        assert(ucmd.upmove == 0);
+        level.time = 900.48f; /* 0.34s after stand (>= 0.32s) -> re-crouch allowed! */
+        memset(&ucmd, 0, sizeof(ucmd)); ucmd.upmove = -200;
+        JB_ApplyHumanMovementLimits(bot_e, &b2e, 0.025f, &ucmd);
+        assert(ucmd.upmove == -200);
+
+        /* 53B: 10 Hz dm_rama_b1 rim-hover with -80/+120 u/s vel.z & re-stamped push_pad_time! */
+        remove("build-kpx\\nav_unit_tmp\\knowledge\\unit_p2e_map.jbk");
+        JB_NavLevelInit("unit_p2e_map");
+        jb_nav_reset_runtime_caches();
+        n_rim = jb_nav_add_node(tv(-900.0f, 0.0f, 80.0f), JB_NODE_WALK, JB_NF_VERIFIED);
+        bot_e->groundentity = NULL;
+        VectorSet(bot_e->s.origin, -900.0f, 0.0f, 80.0f);
+        b2e.cur_node = n_rim;
+        b2e.total_stuck_recoveries = 0;
+        level.time = 910.0f;
+        VectorCopy(bot_e->s.origin, b2e.stuck_ref_pos);
+        b2e.stuck_ref_time = level.time;
+        for (tick = 0; tick < 8; tick++)
+        {
+            level.time += 0.10f; /* 10 Hz gravity swings vel.z by -80 u/s every tick! */
+            VectorSet(bot_e->velocity, 2.0f, -1.0f, (tick & 1) ? -80.0f : 120.0f);
+            /* Simulate jb_brain.c:3114 re-stamping push_pad_time every tick while touching trigger_push! */
+            b2e.push_pad_time = level.time;
+            b2e.push_pad_vertical = true;
+            memset(&ucmd, 0, sizeof(ucmd));
+            JB_NavSteer(bot_e, &b2e, 0.10f, tv(-800.0f, 0.0f, 80.0f), true, &ucmd, wm);
+        }
+        assert(jb_push_pad_ignore_until[0] > level.time);
+        assert(b2e.push_pad_time == 0.0f);
+        assert(JB_NavIsTaboo(&b2e, n_rim));
+        assert(abs(ucmd.forwardmove) + abs(ucmd.sidemove) >= 350 && ucmd.upmove == 0);
+
+        /* 53C: 280 u/s sprint U-bend does NOT false-trigger 1.8s BOX_TRAP */
+        memset(&b2e, 0, sizeof(b2e));
+        b2e.active = true; b2e.profile.move_pace = 1.0f;
+        bot_e->groundentity = &g_t40_world_ent;
+        VectorSet(bot_e->velocity, 285.0f, 0.0f, 0.0f);
+        jb_nav_reset_runtime_caches();
+        level.time = 920.0f;
+        {
+            /* 9 samples over 1.6s: sprint 160u out and 160u back + 70u side (sum_step ~390u >= 336u, diag ~175u >= 95u!) */
+            static const float ux[9] = {   0,  55, 110, 160, 160, 110,  55,   5,   0 };
+            static const float uy[9] = {   0,   0,   0,  20,  60,  60,  60,  40,  10 };
+            VectorSet(bot_e->s.origin, ux[0], uy[0], 24.0f);
+            VectorCopy(bot_e->s.origin, b2e.stuck_ref_pos);
+            b2e.stuck_ref_time = level.time;
+            for (tick = 0; tick < 9; tick++)
+            {
+                if (tick > 0) level.time += 0.20f;
+                VectorSet(bot_e->s.origin, ux[tick], uy[tick], 24.0f);
+                jb_update_stuck_ex(bot_e, &b2e, 0.025f, true, false, 0.0f, 320.0f);
+            }
+            assert(b2e.stuck_seconds == 0.0f && b2e.total_stuck_recoveries == 0);
+        }
+
+        /* 53D: DelayedUse laser prediction (<=0.85s imminent) & forward-hemisphere hurt-box bypass narrowing */
+        hurt_e->inuse = true; hurt_e->classname = "trigger_hurt"; hurt_e->solid = SOLID_NOT;
+        hurt_e->targetname = "laser2_hurt_W"; hurt_e->dmg = 45;
+        VectorSet(hurt_e->absmin, 100, -100, 16); VectorSet(hurt_e->absmax, 160, 100, 58);
+        delay_e->inuse = true; delay_e->classname = "DelayedUse"; delay_e->target = "laser2_hurt_W";
+        delay_e->nextthink = level.time + 0.50f; /* Laser fires in 0.50s! */
+
+        JB_NavLinkLiveItems();
+        jb_hurt_timer_refresh_time = -10.0f;
+        /* Imminent <=0.85s -> classified as hazard 2 BEFORE solid flips ON! */
+        assert(jb_point_hurt_hazard(tv(130.0f, 0.0f, 24.0f)) == 2);
+        /* Facing +X toward hurt-box at x=100..160 -> bypasses cache; facing -X away -> cache stays valid! */
+        assert(jb_near_hurt_box_ahead(tv(20.0f, 0.0f, 24.0f), 0.0f, 160.0f) == true);
+        assert(jb_near_hurt_box_ahead(tv(20.0f, 0.0f, 24.0f), 180.0f, 160.0f) == false);
+        assert(jb_near_hurt_box_ahead(tv(20.0f, 0.0f, 180.0f), 0.0f, 160.0f) == false); /* Different floor! */
+
+        printf("  53 Phase 2E-nav (asym crouch 0.12/0.32s, 10Hz -80vz hover-stall, sprint BOX_TRAP, DelayedUse laser): OK!\n");
+    }
+
     JB_NavLevelShutdown();
     assert(jb_nav.nodes == NULL && jb_nav.grid_next == NULL);
-    printf("\nALL 52 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D UNIT TESTS PASSED!\n");
+    printf("\nALL 53 NAV, GAZE, PERSONA, CHAT, STEALTH, ANTI-STUCK, TRICK, BM-IMPACT, WATER, GLASS, HUMAN-MOVE, BAG-CHASE & PHASE-2A/2C/2D/2E UNIT TESTS PASSED!\n");
     return 0;
 }

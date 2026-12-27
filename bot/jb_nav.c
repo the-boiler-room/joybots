@@ -49,11 +49,16 @@ jb_trail_t          jb_trails[MAX_CLIENTS];
 #define JB_MAX_HURT_BOXES 64
 typedef struct {
     edict_t *ent;
+    edict_t *timer_ent;
     vec3_t  mins;
     vec3_t  maxs;
+    qboolean is_toggled;
 } jb_hurt_box_t;
 static jb_hurt_box_t jb_hurt_boxes[JB_MAX_HURT_BOXES];
 static int           jb_num_hurt_boxes = 0;
+static int           jb_num_toggled_hurt_boxes = 0;
+static float         jb_hurt_box_arm_at[JB_MAX_HURT_BOXES];
+static float         jb_hurt_timer_refresh_time = -10.0f;
 
 #define JB_MAX_HAZ_TRAINS 24
 static edict_t      *jb_haz_trains[JB_MAX_HAZ_TRAINS];
@@ -161,7 +166,10 @@ static qboolean jb_ladder_pts_ready = false;
 static float    jb_sight_scan_time[MAX_CLIENTS];
 static int      jb_sight_scan_cursor[MAX_CLIENTS];
 static float    jb_escape_jump_until[MAX_CLIENTS];
-static float    jb_hover_wedge_time[MAX_CLIENTS];
+static vec3_t   jb_hover_ref_pos[MAX_CLIENTS];
+static float    jb_hover_ref_time[MAX_CLIENTS];
+static float    jb_push_pad_ignore_until[MAX_CLIENTS];
+static float    jb_sj_probe_time[MAX_CLIENTS];
 
 typedef struct {
     float   until;          /* level.time + 3.25s escape commitment out of trapped room/cluster */
@@ -195,8 +203,13 @@ static void jb_nav_reset_runtime_caches(void)
     memset(jb_sight_scan_time, 0, sizeof(jb_sight_scan_time));
     memset(jb_sight_scan_cursor, 0, sizeof(jb_sight_scan_cursor));
     memset(jb_escape_jump_until, 0, sizeof(jb_escape_jump_until));
-    memset(jb_hover_wedge_time, 0, sizeof(jb_hover_wedge_time));
+    memset(jb_hover_ref_pos, 0, sizeof(jb_hover_ref_pos));
+    memset(jb_hover_ref_time, 0, sizeof(jb_hover_ref_time));
+    memset(jb_push_pad_ignore_until, 0, sizeof(jb_push_pad_ignore_until));
+    memset(jb_sj_probe_time, 0, sizeof(jb_sj_probe_time));
     memset(jb_nav_escape, 0, sizeof(jb_nav_escape));
+    memset(jb_hurt_box_arm_at, 0, sizeof(jb_hurt_box_arm_at));
+    jb_hurt_timer_refresh_time = -10.0f;
     jb_num_ladder_pts = 0;
     jb_ladder_pts_ready = false;
     jb_reset_lad_cache();
@@ -3186,6 +3199,9 @@ void JB_NavLinkLiveItems(void)
         /* 7. Index continuous looping ambient sound emitters (for volume-masked acoustic hearing) */
         jb_nav.num_ambient_emitters = 0;
         jb_num_hurt_boxes = 0;
+        jb_num_toggled_hurt_boxes = 0;
+        memset(jb_hurt_box_arm_at, 0, sizeof(jb_hurt_box_arm_at));
+        jb_hurt_timer_refresh_time = -10.0f;
         jb_num_haz_trains = 0;
         jb_fire_count = 0;
         jb_fire_frame = -1;
@@ -3202,9 +3218,14 @@ void JB_NavLinkLiveItems(void)
                 e->dmg >= 10 &&
                 (e->absmax[0] > e->absmin[0] || e->absmax[1] > e->absmin[1]))
             {
-                jb_hurt_boxes[jb_num_hurt_boxes].ent = e;
-                VectorCopy(e->absmin, jb_hurt_boxes[jb_num_hurt_boxes].mins);
-                VectorCopy(e->absmax, jb_hurt_boxes[jb_num_hurt_boxes].maxs);
+                jb_hurt_box_t *hb = &jb_hurt_boxes[jb_num_hurt_boxes];
+                memset(hb, 0, sizeof(*hb));
+                hb->ent = e;
+                VectorCopy(e->absmin, hb->mins);
+                VectorCopy(e->absmax, hb->maxs);
+                hb->is_toggled = ((e->targetname && e->targetname[0]) || e->solid == SOLID_NOT) ? true : false;
+                if (hb->is_toggled)
+                    jb_num_toggled_hurt_boxes++;
                 jb_num_hurt_boxes++;
             }
 
@@ -4106,39 +4127,146 @@ static qboolean jb_hurt_box_ent_valid(const edict_t *e)
     return true;
 }
 
-/* O(k) proximity check against ALL indexed trigger_hurt boxes (including toggled START_OFF lasers
- * currently SOLID_NOT!) so 40 Hz feeler cache is always bypassed near flashing hallway lasers! */
-static qboolean jb_near_any_hurt_box(const vec3_t pos, float pad)
+/* Refresh imminent DelayedUse / func_timer activation timestamps for toggled START_OFF trigger_hurt beams
+ * (e.g. team_rama_annex_b5 laser1/2_hurt_E/W driven by 1.50s trigger_relay -> DelayedUse!).
+ * 0-cost no-op on maps without toggled hurt boxes (jb_num_toggled_hurt_boxes == 0). */
+static void jb_refresh_hurt_timers(void)
+{
+    int i, hi;
+    if (jb_num_toggled_hurt_boxes <= 0 || jb_num_hurt_boxes <= 0 || !g_edicts || globals.num_edicts <= 1)
+        return;
+    if (jb_hurt_timer_refresh_time >= 0.0f && level.time >= jb_hurt_timer_refresh_time &&
+        (level.time - jb_hurt_timer_refresh_time) < 0.06f)
+        return;
+    jb_hurt_timer_refresh_time = level.time;
+
+    for (hi = 0; hi < jb_num_hurt_boxes; hi++)
+        jb_hurt_box_arm_at[hi] = 0.0f;
+
+    /* Link func_timer drivers lazily if not already linked (handles unit tests & dynamic spawns too) */
+    for (i = 1; i < globals.num_edicts; i++)
+    {
+        edict_t *e = &g_edicts[i];
+        if (!e->inuse || !e->classname || !e->target || !e->target[0])
+            continue;
+        if (strcmp(e->classname, "DelayedUse") == 0 && e->nextthink > level.time)
+        {
+            for (hi = 0; hi < jb_num_hurt_boxes; hi++)
+            {
+                const edict_t *he = jb_hurt_boxes[hi].ent;
+                if (!he || !he->inuse || !he->targetname || !he->targetname[0])
+                    continue;
+                if (Q_stricmp(e->target, he->targetname) == 0)
+                {
+                    if (jb_hurt_box_arm_at[hi] <= 0.0f || e->nextthink < jb_hurt_box_arm_at[hi])
+                        jb_hurt_box_arm_at[hi] = e->nextthink;
+                }
+            }
+        }
+        else if (strcmp(e->classname, "func_timer") == 0)
+        {
+            for (hi = 0; hi < jb_num_hurt_boxes; hi++)
+            {
+                const edict_t *he = jb_hurt_boxes[hi].ent;
+                if (!he || !he->inuse || !he->targetname || !he->targetname[0])
+                    continue;
+                if (!jb_hurt_boxes[hi].timer_ent && Q_stricmp(e->target, he->targetname) == 0)
+                    jb_hurt_boxes[hi].timer_ent = e;
+            }
+        }
+    }
+}
+
+/* True if indexed trigger_hurt is currently active OR about to activate within <= 0.85s via
+ * nextthink, linked func_timer, or pending DelayedUse relay! */
+static qboolean jb_hurt_box_active_or_imminent(int hi, qboolean *out_toggled_off)
+{
+    const edict_t *e;
+    if (out_toggled_off)
+        *out_toggled_off = false;
+    if (hi < 0 || hi >= jb_num_hurt_boxes)
+        return false;
+    e = jb_hurt_boxes[hi].ent;
+    if (!e || !e->inuse || !e->classname || strncmp(e->classname, "trigger_hurt", 12) != 0 || e->dmg < 10)
+        return false;
+    if (e->solid != SOLID_NOT)
+        return true;
+    if (out_toggled_off)
+        *out_toggled_off = true;
+    if (e->nextthink > level.time && (e->nextthink - level.time) <= 0.85f)
+        return true;
+    if (jb_hurt_boxes[hi].timer_ent && jb_hurt_boxes[hi].timer_ent->inuse &&
+        jb_hurt_boxes[hi].timer_ent->nextthink > level.time &&
+        (jb_hurt_boxes[hi].timer_ent->nextthink - level.time) <= 0.85f)
+        return true;
+    if (jb_hurt_box_arm_at[hi] > level.time && (jb_hurt_box_arm_at[hi] - level.time) <= 0.85f)
+        return true;
+    return false;
+}
+
+/* Narrowed O(k) proximity check for 40 Hz feeler-cache bypass: ONLY bypasses when an indexed trigger_hurt
+ * is within pad (160u) XY, vertically overlaps [z - 48, z + 72], AND lies in the forward movement
+ * hemisphere (dot >= -0.15f, or within 24u)! Eliminates ~80-100 tr/t wasted on rear/other-floor lasers. */
+static qboolean jb_near_hurt_box_ahead(const vec3_t pos, float yaw_deg, float pad)
 {
     int i;
+    vec3_t ang, fwd;
     if (!pos || jb_num_hurt_boxes <= 0)
         return false;
+    VectorSet(ang, 0.0f, yaw_deg, 0.0f);
+    AngleVectors(ang, fwd, NULL, NULL);
+    fwd[2] = 0.0f;
+    VectorNormalize(fwd);
     for (i = 0; i < jb_num_hurt_boxes; i++)
     {
         const edict_t *e = jb_hurt_boxes[i].ent;
+        float cx, cy, dx, dy, d2;
         if (!e || !e->inuse || !e->classname || strncmp(e->classname, "trigger_hurt", 12) != 0 || e->dmg < 10)
             continue;
-        if (pos[0] >= jb_hurt_boxes[i].mins[0] - pad && pos[0] <= jb_hurt_boxes[i].maxs[0] + pad &&
-            pos[1] >= jb_hurt_boxes[i].mins[1] - pad && pos[1] <= jb_hurt_boxes[i].maxs[1] + pad &&
-            pos[2] >= jb_hurt_boxes[i].mins[2] - pad && pos[2] <= jb_hurt_boxes[i].maxs[2] + pad)
+        if (jb_hurt_boxes[i].maxs[2] < pos[2] - 48.0f || jb_hurt_boxes[i].mins[2] > pos[2] + 72.0f)
+            continue;
+        if (pos[0] < jb_hurt_boxes[i].mins[0] - pad || pos[0] > jb_hurt_boxes[i].maxs[0] + pad ||
+            pos[1] < jb_hurt_boxes[i].mins[1] - pad || pos[1] > jb_hurt_boxes[i].maxs[1] + pad)
+            continue;
+        cx = pos[0];
+        if (cx < jb_hurt_boxes[i].mins[0]) cx = jb_hurt_boxes[i].mins[0];
+        else if (cx > jb_hurt_boxes[i].maxs[0]) cx = jb_hurt_boxes[i].maxs[0];
+        cy = pos[1];
+        if (cy < jb_hurt_boxes[i].mins[1]) cy = jb_hurt_boxes[i].mins[1];
+        else if (cy > jb_hurt_boxes[i].maxs[1]) cy = jb_hurt_boxes[i].maxs[1];
+        dx = cx - pos[0];
+        dy = cy - pos[1];
+        d2 = dx * dx + dy * dy;
+        if (d2 <= 24.0f * 24.0f)
+            return true;
+        if ((dx * fwd[0] + dy * fwd[1]) / sqrtf(d2) >= -0.15f)
             return true;
     }
     return false;
 }
 
-/* Classify active trigger_hurt overlap against a player hull centered at pos (feet=pos.z-24, crouch=pos.z+24, stand=pos.z+48):
+/* Classify active/imminent trigger_hurt overlap against a player hull centered at pos (feet=pos.z-24, crouch=pos.z+24, stand=pos.z+48):
  *   0 = clear
  *   1 = crouchable head-height horizontal beam (mins.z > pos.z + 25 -> ducking clears it!)
- *   2 = full-height / body-level lethal trigger_hurt (impassable -> wait/detour!) */
+ *   2 = full-height / body-level lethal trigger_hurt (active OR imminent <= 0.85s -> wait/detour!) */
 static int jb_point_hurt_hazard(const vec3_t pos)
 {
     int i, res = 0;
     if (!pos || jb_num_hurt_boxes <= 0)
         return 0;
+    jb_refresh_hurt_timers();
     for (i = 0; i < jb_num_hurt_boxes; i++)
     {
-        if (!jb_hurt_box_ent_valid(jb_hurt_boxes[i].ent))
-            continue;
+        qboolean toggled_off = false;
+        qboolean active_or_soon = jb_hurt_box_active_or_imminent(i, &toggled_off);
+        if (!active_or_soon)
+        {
+            /* Proactively duck under crouchable toggled head-height beams (mins.z > pos.z + 25) when
+             * a linked timer or DelayedUse relay is armed, even if momentarily SOLID_NOT! */
+            if (!(toggled_off && jb_hurt_boxes[i].mins[2] > pos[2] + 25.0f &&
+                  (jb_hurt_boxes[i].timer_ent != NULL || jb_hurt_box_arm_at[i] > level.time)))
+                continue;
+        }
         if (pos[0] >= jb_hurt_boxes[i].mins[0] - 18.0f && pos[0] <= jb_hurt_boxes[i].maxs[0] + 18.0f &&
             pos[1] >= jb_hurt_boxes[i].mins[1] - 18.0f && pos[1] <= jb_hurt_boxes[i].maxs[1] + 18.0f &&
             pos[2] + 48.0f >= jb_hurt_boxes[i].mins[2] && pos[2] - 24.0f <= jb_hurt_boxes[i].maxs[2])
@@ -4147,7 +4275,7 @@ static int jb_point_hurt_hazard(const vec3_t pos)
             {
                 if (res < 1) res = 1;
             }
-            else
+            else if (active_or_soon)
             {
                 return 2;
             }
@@ -13956,7 +14084,7 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
         b->stuck_ref_time = level.time;
         b->stuck_accum = 0.0f;
         b->stuck_stage = 0;
-        if (slot >= 0) jb_hover_wedge_time[slot] = 0.0f;
+        if (slot >= 0) jb_hover_ref_time[slot] = 0.0f;
         JB_NavResetBoxTrap(b, ent->s.origin);
         JB_NavResetMacroLoop(b, ent->s.origin);
         return;
@@ -13966,30 +14094,20 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
     {
         VectorCopy(ent->s.origin, b->stuck_ref_pos);
         b->stuck_ref_time = level.time;
-        if (slot >= 0) jb_hover_wedge_time[slot] = 0.0f;
+        if (slot >= 0) jb_hover_ref_time[slot] = 0.0f;
         JB_NavResetBoxTrap(b, ent->s.origin);
         JB_NavResetMacroLoop(b, ent->s.origin);
         return;
     }
 
-    /* Track hovering rim-wedge (groundentity == NULL, speed_2d < 22 u/s, |vel.z| < 25 u/s for >= 0.45s,
-     * e.g. dm_rama_b1 z=95.9 trigger_push rim!) so Stage 2/3 rim escape fires even without groundentity! */
-    if (!in_water && !on_ladder && !ent->groundentity && spd2d < 22.0f && fabsf(ent->velocity[2]) < 25.0f)
+    /* Airborne 3D hover-wedge check (WITHOUT |vel.z| < 25 check, since 10 Hz gravity applies -80 u/s per tick!):
+     * detects dm_rama_b1 z=80..96 push-pad rim hovers cleanly at both 10 Hz & 40 Hz! */
+    if (!in_water && !on_ladder && !ent->groundentity && spd2d < 22.0f)
     {
-        if (slot >= 0)
-        {
-            jb_hover_wedge_time[slot] += dt;
-            if (jb_hover_wedge_time[slot] >= 0.45f)
-                hover_wedged = true;
-        }
-        else if (b->stuck_accum >= 0.45f)
-        {
+        if (slot >= 0 && jb_hover_ref_time[slot] > 0.0f && (level.time - jb_hover_ref_time[slot]) >= 0.45f)
             hover_wedged = true;
-        }
-    }
-    else if (slot >= 0)
-    {
-        jb_hover_wedge_time[slot] = 0.0f;
+        else if (slot < 0 && b->stuck_accum >= 0.45f)
+            hover_wedged = true;
     }
 
     /* Rolling box-trap, tight-labyrinth node-loop & medium/wide-window corridor/courtyard oscillation detector!
@@ -14367,8 +14485,17 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                     if (spd_ratio < 0.50f) spd_ratio = 0.50f;
                     if (spd_ratio > 1.0f)  spd_ratio = 1.0f;
                     diag_thresh = is_crouched ? 58.0f : (130.0f * spd_ratio);
-                    is_box_trapped = (box_diag < diag_thresh ||
-                                      (sum_step > 200.0f && (net_disp / sum_step) < 0.22f && box_diag < 175.0f)) ? true : false;
+                    if (sum_step >= 336.0f && box_diag >= 95.0f)
+                    {
+                        /* Suppress 1.8s BOX_TRAP false positives when sprinting cleanly >= 210 u/s avg around
+                         * bends/items (let the 5.2s 26-sample corridor-loop detector catch real room loops)! */
+                        is_box_trapped = false;
+                    }
+                    else
+                    {
+                        is_box_trapped = (box_diag < diag_thresh ||
+                                          (sum_step > 200.0f && (net_disp / sum_step) < 0.22f && box_diag < 175.0f)) ? true : false;
+                    }
                 }
             }
 
@@ -14513,7 +14640,7 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
         b->stuck_accum = 0.0f;
         b->stuck_stage = 0;
         b->yaw_reversal_accum = 0.0f;
-        if (slot >= 0) jb_hover_wedge_time[slot] = 0.0f;
+        if (slot >= 0) jb_hover_ref_time[slot] = 0.0f;
         return;
     }
 
@@ -14583,7 +14710,7 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
             if (!in_water && ((ent->groundentity && spd2d < 30.0f) || hover_wedged))
             {
                 /* Truly wedged at spd~0 (grounded OR hovering on a push-pad/glass rim with groundentity==NULL,
-                 * e.g. dm_rama_b1 z=95.9!): taboo wedged node, clear stale push_pad_time & vault/pull clear! */
+                 * e.g. dm_rama_b1 z=80..96!): taboo wedged node, latch push_pad_ignore_until & pull clear! */
                 if (b->cur_node >= 0)
                     JB_NavAddTaboo(b, b->cur_node, hover_wedged ? 14.0f : 10.0f);
                 if (hover_wedged)
@@ -14591,6 +14718,8 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                     b->push_pad_time = 0.0f;
                     b->push_pad_start_time = 0.0f;
                     b->push_pad_vertical = false;
+                    if (slot >= 0)
+                        jb_push_pad_ignore_until[slot] = level.time + 1.25f;
                 }
                 if (!hover_wedged && jb_probe_needs_crouch(ent, wish_yaw, 56.0f, NULL))
                 {
@@ -14599,7 +14728,7 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                 else
                 {
                     b->crouch_until = 0.0f;
-                    if (slot >= 0)
+                    if (slot >= 0 && ent->groundentity)
                         jb_escape_jump_until[slot] = level.time + 0.35f;
                 }
             }
@@ -14607,8 +14736,8 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
             {
                 b->crouch_until = level.time + 0.45f;
             }
-            jb_pick_escape_heading(ent, b, wish_yaw, hover_wedged ? 1.15f : 1.00f, false);
-            if (slot >= 0) jb_hover_wedge_time[slot] = 0.0f;
+            jb_pick_escape_heading(ent, b, wish_yaw, hover_wedged ? 1.25f : 1.00f, false);
+            if (slot >= 0) jb_hover_ref_time[slot] = 0.0f;
             JB_NavResetBoxTrap(b, ent->s.origin);
 
             VectorCopy(ent->s.origin, b->stuck_ref_pos);
@@ -14639,8 +14768,10 @@ static void jb_update_stuck_ex(edict_t *ent, jb_bot_t *b, float dt, qboolean try
                     b->push_pad_time = 0.0f;
                     b->push_pad_start_time = 0.0f;
                     b->push_pad_vertical = false;
+                    if (slot >= 0)
+                        jb_push_pad_ignore_until[slot] = level.time + 1.25f;
                 }
-                if (slot >= 0)
+                if (slot >= 0 && ent->groundentity)
                     jb_escape_jump_until[slot] = level.time + 0.35f;
             }
             if ((b->path_len == 0 || jb_dist2d(ent->s.origin, b->goal_pos) < 260.0f) &&
@@ -15021,6 +15152,10 @@ void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qb
     int steer_slot = (bot_ent && g_edicts && bot_ent->client) ? (int)(bot_ent - g_edicts - 1) : -1;
 #ifdef JB_MOD_CRASH
     qboolean cr_combat_no_jump = false;
+    qboolean cr_mandatory_portal = ((b->goal_type == JB_GOAL_CR_VIP_ESCAPE ||
+                                     b->goal_type == JB_GOAL_CR_PLANT ||
+                                     b->goal_type == JB_GOAL_CR_DEFUSE) &&
+                                    jb_dist2d(bot_ent->s.origin, b->goal_pos) < 180.0f) ? true : false;
 #endif
     int i;
 
@@ -15135,12 +15270,12 @@ void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qb
     }
 
 #ifdef JB_MOD_CRASH
-    /* Airtight Crash combat jump suppression: suppress ALL non-stuck nav jumps (upmove > 0, obstacle
-     * auto-hop, strafe-hop, escape jump) whenever an enemy is active or recently lost (<1.2s), unless
-     * genuinely stuck at stuck_stage >= 2! */
-    if (!on_ladder && bot_ent->waterlevel == 0 && b->stuck_stage < 2)
+    /* Airtight Crash combat jump suppression: suppress random feeler/strafe hops whenever an enemy
+     * is actively visible OR recently lost (<1.2s) — never locking out jumps on stale out-of-sight
+     * b->enemy pointers or explicit graph JB_EDGE_JUMP / mandatory objective portal vaults! */
+    if (!on_ladder && bot_ent->waterlevel == 0 && b->stuck_stage < 2 && !cr_mandatory_portal)
     {
-        if (b->enemy != NULL ||
+        if ((b->enemy != NULL && (b->enemy_lost_time <= 0.0f || (level.time - b->enemy_lost_time) < 1.2f)) ||
             (b->enemy_lost_time > 0.0f && (level.time - b->enemy_lost_time) < 1.2f) ||
             (b->enemy_seen_time > 0.0f && (level.time - b->enemy_seen_time) < 1.4f) ||
             (b->last_hurt_time > 0.0f && (level.time - b->last_hurt_time) < 1.0f))
@@ -15151,6 +15286,92 @@ void JB_NavSteer(edict_t *bot_ent, jb_bot_t *b, float dt, vec3_t desired_pos, qb
         }
     }
 #endif
+
+    /* Airborne 3D hover-stall detector & push-pad rim escape (fixes dm_rama_b1 z=80..96 10 Hz hover where
+     * gravity applies -80 u/s per tick so |vel.z| < 25 fails and trigger_push re-stamps push_pad_time!):
+     * Runs BEFORE push_pad_time ride block so rim hover NEVER gets stuck resetting stuck_ref_time! */
+    if (steer_slot >= 0)
+    {
+        if (jb_push_pad_ignore_until[steer_slot] > level.time &&
+            (bot_ent->groundentity || bot_ent->deadflag ||
+             jb_dist2d(bot_ent->s.origin, jb_hover_ref_pos[steer_slot]) > 72.0f))
+        {
+            jb_push_pad_ignore_until[steer_slot] = 0.0f;
+        }
+        if (!bot_ent->groundentity && !on_ladder && !JB_NavEntInDeepWater(bot_ent) && !bot_ent->deadflag)
+        {
+            if (jb_hover_ref_time[steer_slot] <= 0.0f ||
+                jb_hover_ref_time[steer_slot] > level.time ||
+                jb_dist3d(bot_ent->s.origin, jb_hover_ref_pos[steer_slot]) >= 32.0f)
+            {
+                VectorCopy(bot_ent->s.origin, jb_hover_ref_pos[steer_slot]);
+                jb_hover_ref_time[steer_slot] = level.time;
+            }
+            else if ((level.time - jb_hover_ref_time[steer_slot]) >= 0.45f)
+            {
+                float blocked_y = b->cur_angles[YAW];
+                int pi;
+                if (has_target)
+                {
+                    vec3_t to_d;
+                    VectorSubtract(desired_pos, bot_ent->s.origin, to_d);
+                    to_d[2] = 0.0f;
+                    if (VectorLength(to_d) > 4.0f)
+                        blocked_y = JB_AngleMod(vectoyaw(to_d));
+                }
+                for (pi = 0; pi < jb_nav.num_push_pads; pi++)
+                {
+                    if (jb_dist2d(bot_ent->s.origin, jb_nav.push_pads[pi].center) < 120.0f)
+                    {
+                        vec3_t to_pad;
+                        VectorSubtract(jb_nav.push_pads[pi].center, bot_ent->s.origin, to_pad);
+                        to_pad[2] = 0.0f;
+                        if (VectorLength(to_pad) > 4.0f)
+                            blocked_y = JB_AngleMod(vectoyaw(to_pad));
+                        break;
+                    }
+                }
+                jb_push_pad_ignore_until[steer_slot] = level.time + 1.25f;
+                b->push_pad_time = 0.0f;
+                b->push_pad_start_time = 0.0f;
+                b->push_pad_vertical = false;
+                b->air_jumping = false;
+                b->crouch_until = 0.0f;
+                if (b->cur_node >= 0)
+                    JB_NavAddTaboo(b, b->cur_node, 14.0f);
+                if (b->path_len > 0 && b->path_idx < b->path_len)
+                    JB_NavAddTaboo(b, b->path[b->path_idx], 14.0f);
+                b->path_len = 0;
+                b->path_idx = 0;
+                b->next_path_time = 0.0f;
+                b->total_stuck_recoveries++;
+                jb_pick_escape_heading(bot_ent, b, blocked_y, 1.25f, false);
+                escaping = true;
+                jb_hover_ref_time[steer_slot] = level.time;
+                VectorCopy(bot_ent->s.origin, jb_hover_ref_pos[steer_slot]);
+            }
+        }
+        else
+        {
+            jb_hover_ref_time[steer_slot] = 0.0f;
+        }
+
+        /* While ignoring a wedged push-pad rim mid-air: drive full horizontal escape wish-velocity
+         * toward the open non-solid side (upmove=0 since CheckJump is a no-op with groundentity==NULL)! */
+        if (jb_push_pad_ignore_until[steer_slot] > level.time && !bot_ent->groundentity &&
+            !on_ladder && !JB_NavEntInDeepWater(bot_ent) && VectorLength(b->escape_dir) > 0.1f)
+        {
+            b->push_pad_time = 0.0f;
+            b->push_pad_start_time = 0.0f;
+            b->push_pad_vertical = false;
+            b->human_urgent_evade = true;
+            VectorCopy(b->escape_dir, wish_dir);
+            jb_project_wish_to_ucmd(b, wish_dir, 400.0f, ucmd);
+            ucmd->upmove = 0;
+            VectorCopy(wish_dir, wish_move_out);
+            return;
+        }
+    }
 
     /* ---------------------------------------------------------------------
      * 0-elev. Downward Elevator Shaft Safety Guard (e.g. team_embm_b10 1150u shafts!)
@@ -15812,6 +16033,7 @@ skip_water_exit_ctrl:
      * relays (e.g. team_terra_firma_b12 23.5u-thin PAD#1!), preserve launch start time across mid-air
      * relay touches, and steer pure vertical lift pads (movedir.z > 0.85) cleanly onto upper ledges! */
     if (!bot_ent->groundentity && !on_ladder && bot_ent->waterlevel < 2 &&
+        !(steer_slot >= 0 && jb_push_pad_ignore_until[steer_slot] > level.time) &&
         b->push_pad_time > 0.0f && (level.time - b->push_pad_time) < 2.40f)
     {
         vec3_t vel2d;
@@ -15868,13 +16090,15 @@ skip_water_exit_ctrl:
         }
         else if (has_target && bot_ent->velocity[2] < 120.0f)
         {
-            /* Rim-hover guard (e.g. dm_rama_b1 z=95.9 vertical trigger_push *7/*8): if hovering motionless
-             * on the rim (spd2d < 22, |vz| < 25) for >= 0.45s, clear push_pad_time & fall through to stuck escape! */
-            if (VectorLength(vel2d) < 22.0f && fabsf(bot_ent->velocity[2]) < 25.0f && flight_age >= 0.45f)
+            /* Rim-hover guard (e.g. dm_rama_b1 z=80..96 vertical trigger_push *7/*8): if 3D stalled on
+             * the rim (without requiring |vz| < 25), clear push_pad_time & fall through to stuck escape! */
+            if (VectorLength(vel2d) < 22.0f && flight_age >= 0.45f)
             {
                 b->push_pad_time = 0.0f;
                 b->push_pad_start_time = 0.0f;
                 b->push_pad_vertical = false;
+                if (steer_slot >= 0)
+                    jb_push_pad_ignore_until[steer_slot] = level.time + 1.25f;
             }
             else
             {
@@ -15999,18 +16223,18 @@ skip_water_exit_ctrl:
     }
 
     /* Open-corridor human strafe-jump air-accel rhythm (Tell #3, exact Kingpin PM_AirAccelerate 10/40 Hz parity!):
-     * In Kingpin pmove.c (pm_airaccelerate=true, wishspd<=30), speed gain per tick is v_new^2 - v^2 = 900 - u^2
-     * where u = dot(vel, wishdir) < 30. Scaling u_targ = sqrt(900 * (1 - clamp(dt/0.10, 0.18, 1.0))) yields
-     * IDENTICAL +9..11 u/s per hop at BOTH 10 Hz and 40 Hz (9-16% >315 u/s in DM/BM/Xmas, 6-10% in Crash)! */
+     * Gaze-compensated pred_yaw projection prevents JB_UpdateGaze's post-steer turn from pushing theta > 90 deg
+     * (which braked 10 Hz hops below 300 u/s!), and 10 Hz probe throttling eliminates 40 Hz air trace spikes! */
     if (!bot_ent->groundentity && !on_ladder && bot_ent->waterlevel == 0 && !b->enemy &&
 #ifdef JB_MOD_CRASH
         !cr_combat_no_jump &&
 #endif
         !b->air_jumping && !escaping && b->push_pad_time <= 0.0f && level.time < b->strafe_jump_until)
     {
-        vec3_t vel2d, lane_ang, air_ang, air_wish;
+        vec3_t vel2d, lane_ang;
         float spd2d, lane_yaw, vel_yaw, lane_err;
         qboolean haz_sj = false, wdrop_sj = false;
+        qboolean air_clear = true;
         float side_s = (b->strafe_jump_side >= 0.0f) ? 1.0f : -1.0f;
 
         VectorSet(vel2d, bot_ent->velocity[0], bot_ent->velocity[1], 0.0f);
@@ -16026,12 +16250,34 @@ skip_water_exit_ctrl:
         }
         lane_err = JB_AngleDiff(vel_yaw, lane_yaw);
 
-        if (spd2d >= 120.0f && fabsf(lane_err) <= 42.0f &&
-            jb_probe_dir_full(bot_ent, lane_yaw, 88.0f, NULL, &haz_sj, &wdrop_sj, NULL, false, true) >= 0.72f &&
-            !haz_sj && !wdrop_sj)
+        /* Throttle airborne straightaway wall probe to ~10 Hz (0.095s) so 40 Hz hops don't spike traces! */
+        if (spd2d >= 120.0f && fabsf(lane_err) <= 42.0f)
+        {
+            qboolean run_air_probe = true;
+            if (steer_slot >= 0 && jb_sj_probe_time[steer_slot] > 0.0f &&
+                level.time >= jb_sj_probe_time[steer_slot] &&
+                (level.time - jb_sj_probe_time[steer_slot]) < 0.095f)
+            {
+                run_air_probe = false;
+            }
+            if (run_air_probe)
+            {
+                if (steer_slot >= 0)
+                    jb_sj_probe_time[steer_slot] = level.time;
+                if (jb_probe_dir_full(bot_ent, lane_yaw, 88.0f, NULL, &haz_sj, &wdrop_sj, NULL, false, true) < 0.72f ||
+                    haz_sj || wdrop_sj)
+                    air_clear = false;
+            }
+        }
+        else
+        {
+            air_clear = false;
+        }
+
+        if (air_clear)
         {
             float dt_frac = dt / 0.10f;
-            float u_targ, theta_deg, air_wish_yaw;
+            float u_targ, theta_deg, air_wish_yaw, lead_deg, ideal_y, gaze_step, pred_yaw, rel_rad;
 
             /* Centerline-hugging S-curve: smoothly switch air-strafe side if drifting > 12 deg off corridor
              * (respecting human 0.24s air lateral hold cadence!) so bots never curve into hallway walls! */
@@ -16051,7 +16297,9 @@ skip_water_exit_ctrl:
 
             if (dt_frac < 0.18f) dt_frac = 0.18f;
             if (dt_frac > 1.0f)  dt_frac = 1.0f;
-            u_targ = sqrtf(900.0f * (1.0f - dt_frac));
+            u_targ = 900.0f * (1.0f - dt_frac * 0.94f);
+            if (u_targ < 36.0f) u_targ = 36.0f;
+            u_targ = sqrtf(u_targ);
 
             if (spd2d < 355.0f)
             {
@@ -16065,17 +16313,28 @@ skip_water_exit_ctrl:
                 theta_deg = 45.0f; /* Cap overspeed smoothly inside human 315..355 u/s band */
             }
 
-            air_wish_yaw = JB_AngleMod(vel_yaw - side_s * theta_deg);
-            VectorSet(air_ang, 0.0f, air_wish_yaw, 0.0f);
-            AngleVectors(air_ang, air_wish, NULL, NULL);
-            air_wish[2] = 0.0f;
-            VectorNormalize(air_wish);
+            lead_deg = (dt >= 0.06f) ? 7.0f : 10.0f;
+            ideal_y = JB_AngleMod(vel_yaw - side_s * lead_deg);
+            /* Predict post-JB_UpdateGaze yaw so Pmove's reconstructed wishdir stays strictly <= 89 deg (0 braking!) */
+            {
+                float gain = 10.0f * dt;
+                float max_step = 180.0f * dt;
+                if (gain > 1.0f) gain = 1.0f;
+                gaze_step = JB_AngleDiff(ideal_y, b->cur_angles[YAW]) * gain;
+                if (gaze_step > max_step)  gaze_step = max_step;
+                if (gaze_step < -max_step) gaze_step = -max_step;
+                pred_yaw = JB_AngleMod(b->cur_angles[YAW] + gaze_step);
+            }
 
-            b->ideal_angles[YAW] = JB_AngleMod(vel_yaw - side_s * 12.0f);
+            air_wish_yaw = JB_AngleMod(vel_yaw - side_s * theta_deg);
+            rel_rad = JB_AngleDiff(air_wish_yaw, pred_yaw) * (JB_PI / 180.0f);
+            ucmd->forwardmove = (short)(320.0f * cosf(rel_rad));
+            ucmd->sidemove = (short)(-320.0f * sinf(rel_rad));
+            ucmd->upmove = 0;
+
+            b->ideal_angles[YAW] = ideal_y;
             b->ideal_angles[PITCH] = 0.0f;
             b->gaze_mode = JB_GAZE_CRUISE;
-            jb_project_wish_to_ucmd(b, air_wish, 320.0f, ucmd);
-            ucmd->upmove = 0;
             VectorSet(lane_ang, 0.0f, lane_yaw, 0.0f);
             AngleVectors(lane_ang, wish_dir, NULL, NULL);
             wish_dir[2] = 0.0f;
@@ -16308,14 +16567,9 @@ skip_water_exit_ctrl:
 
             if (ready_to_launch)
             {
-#ifdef JB_MOD_CRASH
-                if (cr_combat_no_jump)
-                    ready_to_launch = false;
-            }
-            if (ready_to_launch)
-            {
-#endif
-                /* Safety belt for ordinary JB_EDGE_JUMP: never demote or cancel protected JB_EDGE_TRICK! */
+                /* Explicit graph JB_EDGE_JUMP / JB_EDGE_TRICK launches (e.g. vip_no_mercy +41u helicopter
+                 * door vault & bom_550hope ledges) are ALWAYS exempt from cr_combat_no_jump!
+                 * Safety belt for ordinary JB_EDGE_JUMP: never demote or cancel protected JB_EDGE_TRICK! */
                 qboolean skip_stair_jump = false;
                 if (!is_trick_edge)
                 {
@@ -17275,13 +17529,13 @@ skip_water_exit_ctrl:
         }
 
         /* 40 Hz Trace Surgery: cache 9-ray feeler fan, corridor centering & auto-crouch at ~10 Hz (0.095-0.15s),
-         * bypassed immediately near any indexed trigger_hurt box (within 160u -> zero stale laser rays at 40 Hz!),
-         * and extended to 0.15s / 44u when center_ok & cruising cleanly (>150 u/s) clear of doors/movers! */
+         * bypassed ONLY when an indexed trigger_hurt is within 160u ahead in the forward hemisphere & Z-band,
+         * and extended to 0.145s / 42u on clean cruise (center_ok && spd > 150) to cut P33 SV_AreaEdicts_r! */
         jb_refresh_fire_cache();
         can_use_feeler_cache = (bot_slot >= 0 && run_feelers && !escaping && !near_safe && !near_takeoff &&
                                 !approaching_ladder && !just_left_ladder && !blocked_behind_rail &&
                                 !b->air_jumping && jb_fire_count == 0 &&
-                                !jb_near_any_hurt_box(bot_ent->s.origin, 160.0f)) ? true : false;
+                                !jb_near_hurt_box_ahead(bot_ent->s.origin, desired_yaw, 160.0f)) ? true : false;
         if (can_use_feeler_cache)
         {
             const jb_feeler_cache_t *fc = &jb_feeler_cache[bot_slot];
@@ -17290,8 +17544,8 @@ skip_water_exit_ctrl:
             float spd2d_fc = sqrtf(bot_ent->velocity[0] * bot_ent->velocity[0] +
                                    bot_ent->velocity[1] * bot_ent->velocity[1]);
             qboolean clean_cruise = (fc->center_ok && spd2d_fc > 150.0f && !cur_w && !cur_d &&
-                                     !jb_near_any_door_or_mover(bot_ent->s.origin, 140.0f)) ? true : false;
-            float max_age = clean_cruise ? 0.15f : (fc->center_ok ? 0.115f : 0.095f);
+                                     !jb_near_any_door_or_mover(bot_ent->s.origin, 96.0f)) ? true : false;
+            float max_age = clean_cruise ? 0.15f : (fc->center_ok ? 0.125f : 0.095f);
             float max_move = clean_cruise ? 44.0f : (fc->center_ok ? 36.0f : 24.0f);
             if (fc->valid && level.time >= fc->time && (level.time - fc->time) < max_age &&
                 !fc->want_jump && !fc->force_ledge_jump &&
@@ -17506,12 +17760,21 @@ skip_water_exit_ctrl:
                         best_is_crouch = is_crouch_f;
                         best_hits_fire = fire_haz;
                     }
-                    /* Open-corridor fast-path: when straight-ahead ray is wide open & hazard-free,
-                     * skip side feelers 1..8 (saves 16-32 traces per bot in open corridors!). */
+                    /* Exact branch-and-bound feeler pruning (zero steering change, huge P33 trace savings!):
+                     *   - i==0 open (>=0.86) -> skip all side rays 1..8
+                     *   - i==2 clear forward-cone (best_score >= 1.92) -> max possible +-55 is 1.87, skip 3..8
+                     *   - i==4 clear mid-cone (best_score >= 1.52) -> max possible +-90/+-125 is 1.48, skip 5..8 */
                     if (i == 0 && frac0 >= 0.86f && !haz0 && !wdrop0 && !fire_haz &&
                         !blocked_behind_rail && !inside_fire_now && !client_ahead && !pac_mode && !avoid_shaft_drop)
                     {
                         break;
+                    }
+                    if (!pac_mode && !inside_fire_now && !best_hits_fire && !blocked_behind_rail && !avoid_shaft_drop)
+                    {
+                        if (i == 2 && best_score >= 1.92f)
+                            break;
+                        if (i == 4 && best_score >= 1.52f)
+                            break;
                     }
                 }
                 if (best_is_ledge
@@ -17596,7 +17859,7 @@ skip_water_exit_ctrl:
             }
 
             /* Doorway alignment: when straight-ahead grazes a doorframe/jamb (0.16..0.80), probe fine
-             * center-finding offsets (-18, -10, +10, +18 deg) so bots thread narrow Kingpin doorways cleanly! */
+             * center-finding offsets (-10, +10, -18, +18 deg) with lightweight single-floor probes! */
             if (frac0 < 0.80f && frac0 > 0.16f && !step0 && !haz0)
             {
                 static const float door_offsets[4] = { -10.0f, 10.0f, -18.0f, 18.0f };
@@ -17605,7 +17868,7 @@ skip_water_exit_ctrl:
                 {
                     float dy = JB_AngleMod(desired_yaw + door_offsets[di]);
                     qboolean dhaz = false, dwdrop = false;
-                    float dfrac = jb_probe_dir_water(bot_ent, dy, 84.0f, NULL, &dhaz, avoid_w ? &dwdrop : NULL, NULL);
+                    float dfrac = jb_probe_dir_full(bot_ent, dy, 84.0f, NULL, &dhaz, avoid_w ? &dwdrop : NULL, NULL, false, true);
                     if (!dhaz && !dwdrop && dfrac >= 0.88f)
                     {
                         float dalign = cosf(door_offsets[di] * (JB_PI / 180.0f));
@@ -17621,6 +17884,8 @@ skip_water_exit_ctrl:
                             b->last_feeler_side = dside;
                             b->feeler_side_until = level.time + 0.50f;
                         }
+                        if (di <= 1 && dfrac >= 0.94f)
+                            break;
                     }
                 }
             }
@@ -17870,12 +18135,11 @@ skip_water_exit_ctrl:
                  * groundentity == NULL, e.g. dm_rama_b1 z=95.9!), pull hard away from rim & vault-jump! */
                 float esc_spd2d = sqrtf(bot_ent->velocity[0] * bot_ent->velocity[0] +
                                         bot_ent->velocity[1] * bot_ent->velocity[1]);
-                qboolean hover_esc = (!bot_ent->groundentity && esc_spd2d < 25.0f &&
-                                      fabsf(bot_ent->velocity[2]) < 25.0f) ? true : false;
+                qboolean hover_esc = (!bot_ent->groundentity && esc_spd2d < 25.0f) ? true : false;
                 VectorCopy(b->escape_dir, wish_dir);
                 best_yaw = vectoyaw(wish_dir);
                 want_jump = false;
-                if (esc_jump_armed && (bot_ent->groundentity || hover_esc) && !JB_NavEntInDeepWater(bot_ent) &&
+                if (esc_jump_armed && bot_ent->groundentity && !JB_NavEntInDeepWater(bot_ent) &&
                     esc_spd2d < 45.0f
 #ifdef JB_MOD_CRASH
                     && !cr_combat_no_jump
@@ -17897,7 +18161,7 @@ skip_water_exit_ctrl:
                     }
                 }
                 if (hover_esc)
-                    base_speed = 380.0f;
+                    base_speed = 400.0f;
                 else if (base_speed < 280.0f)
                     base_speed = 295.0f;
             }
@@ -17972,19 +18236,38 @@ skip_water_exit_ctrl:
         b->human_urgent_evade = true;
     }
 
-    /* O(k) AABB auto-crouch & lethal full-height laser brake for active hallway trigger_hurt beams (0 traces!) */
+    /* O(k) AABB auto-crouch & lethal full-height laser brake/evac for active & imminent hallway trigger_hurt (0 traces!) */
     if (jb_num_hurt_boxes > 0 && !JB_NavEntInDeepWater(bot_ent) && !b->air_jumping)
     {
-        vec3_t p1, p2;
+        vec3_t p1, p2, pb;
         int h0, h1, h2;
         VectorMA(bot_ent->s.origin, 28.0f, wish_dir, p1);
-        VectorMA(bot_ent->s.origin, 60.0f, wish_dir, p2);
+        VectorMA(bot_ent->s.origin, 64.0f, wish_dir, p2);
         h0 = jb_point_hurt_hazard(bot_ent->s.origin);
         h1 = jb_point_hurt_hazard(p1);
         h2 = jb_point_hurt_hazard(p2);
-        if (h1 == 2 || h2 == 2)
+        if (h0 == 2)
         {
-            /* Active full-height lethal hallway laser right ahead -> brake/back out immediately (0 momentum coast!) */
+            /* Already inside an active/imminent laser zone -> sprint OUT toward nearest clear side! */
+            VectorMA(bot_ent->s.origin, -48.0f, wish_dir, pb);
+            if (h2 != 2)
+                base_speed = 400.0f;
+            else if (jb_point_hurt_hazard(pb) != 2)
+            {
+                VectorScale(wish_dir, -1.0f, wish_dir);
+                base_speed = 400.0f;
+            }
+            else
+            {
+                base_speed = 400.0f;
+            }
+            b->human_urgent_evade = true;
+            want_jump = false;
+            force_ledge_jump = false;
+        }
+        else if (h1 == 2 || h2 == 2)
+        {
+            /* Safely outside an active or <=0.85s imminent laser zone -> brake/back out until pulse finishes! */
             if (h1 == 2)
             {
                 VectorScale(wish_dir, -1.0f, wish_dir);
@@ -18202,11 +18485,12 @@ skip_water_exit_ctrl:
                     float vel_y = (spd2d > 40.0f) ? JB_AngleMod(vectoyaw(bot_ent->velocity)) : best_yaw;
                     float l_err = JB_AngleDiff(vel_y, best_yaw);
                     float dt_frac = dt / 0.10f;
-                    float u_targ, theta_deg, awy;
-                    vec3_t aa, aw;
+                    float u_targ, theta_deg, awy, lead_deg, ideal_y, gaze_step, pred_yaw, rel_rad;
                     if (dt_frac < 0.18f) dt_frac = 0.18f;
                     if (dt_frac > 1.0f)  dt_frac = 1.0f;
-                    u_targ = sqrtf(900.0f * (1.0f - dt_frac));
+                    u_targ = 900.0f * (1.0f - dt_frac * 0.94f);
+                    if (u_targ < 36.0f) u_targ = 36.0f;
+                    u_targ = sqrtf(u_targ);
                     /* Alternate side toward corridor centerline so multi-hop chain weaves straight down lanes! */
                     if (fabsf(l_err) > 4.0f)
                         b->strafe_jump_side = (l_err < 0.0f) ? -1.0f : 1.0f;
@@ -18220,12 +18504,23 @@ skip_water_exit_ctrl:
                         if (ratio > 0.99f) ratio = 0.99f;
                         theta_deg = acosf(ratio) * (180.0f / JB_PI);
                     }
+                    lead_deg = (dt >= 0.06f) ? 7.0f : 10.0f;
+                    ideal_y = JB_AngleMod(vel_y - b->strafe_jump_side * lead_deg);
+                    {
+                        float gain = 10.0f * dt;
+                        float max_step = 180.0f * dt;
+                        if (gain > 1.0f) gain = 1.0f;
+                        gaze_step = JB_AngleDiff(ideal_y, b->cur_angles[YAW]) * gain;
+                        if (gaze_step > max_step)  gaze_step = max_step;
+                        if (gaze_step < -max_step) gaze_step = -max_step;
+                        pred_yaw = JB_AngleMod(b->cur_angles[YAW] + gaze_step);
+                    }
                     awy = JB_AngleMod(vel_y - b->strafe_jump_side * theta_deg);
-                    VectorSet(aa, 0.0f, awy, 0.0f);
-                    AngleVectors(aa, aw, NULL, NULL);
-                    aw[2] = 0.0f; VectorNormalize(aw);
-                    jb_project_wish_to_ucmd(b, aw, 320.0f, ucmd);
+                    rel_rad = JB_AngleDiff(awy, pred_yaw) * (JB_PI / 180.0f);
+                    ucmd->forwardmove = (short)(320.0f * cosf(rel_rad));
+                    ucmd->sidemove = (short)(-320.0f * sinf(rel_rad));
                     ucmd->upmove = 280;
+                    b->ideal_angles[YAW] = ideal_y;
                     b->jump_cooldown = (b->strafe_jump_hops > 0) ? (level.time + 0.18f)
                                        : (level.time + (JB_MOD_IS_CRASH() ? (2.40f + random() * 1.40f)
                                                                           : (1.40f + random() * 1.00f)));
@@ -18253,11 +18548,12 @@ skip_water_exit_ctrl:
                     {
                         float vel_y = (spd2d > 40.0f) ? JB_AngleMod(vectoyaw(bot_ent->velocity)) : best_yaw;
                         float dt_frac = dt / 0.10f;
-                        float u_targ, theta_deg, awy;
-                        vec3_t aa, aw;
+                        float u_targ, theta_deg, awy, lead_deg, ideal_y, gaze_step, pred_yaw, rel_rad;
                         if (dt_frac < 0.18f) dt_frac = 0.18f;
                         if (dt_frac > 1.0f)  dt_frac = 1.0f;
-                        u_targ = sqrtf(900.0f * (1.0f - dt_frac));
+                        u_targ = 900.0f * (1.0f - dt_frac * 0.94f);
+                        if (u_targ < 36.0f) u_targ = 36.0f;
+                        u_targ = sqrtf(u_targ);
                         b->strafe_jump_side = init_side;
                         b->strafe_jump_hops = JB_MOD_IS_CRASH() ? 2 : ((sj_skill >= 0.45f) ? 3 : 2);
                         b->strafe_jump_until = level.time + 0.80f;
@@ -18267,12 +18563,23 @@ skip_water_exit_ctrl:
                             if (ratio > 0.99f) ratio = 0.99f;
                             theta_deg = acosf(ratio) * (180.0f / JB_PI);
                         }
+                        lead_deg = (dt >= 0.06f) ? 7.0f : 10.0f;
+                        ideal_y = JB_AngleMod(vel_y - init_side * lead_deg);
+                        {
+                            float gain = 10.0f * dt;
+                            float max_step = 180.0f * dt;
+                            if (gain > 1.0f) gain = 1.0f;
+                            gaze_step = JB_AngleDiff(ideal_y, b->cur_angles[YAW]) * gain;
+                            if (gaze_step > max_step)  gaze_step = max_step;
+                            if (gaze_step < -max_step) gaze_step = -max_step;
+                            pred_yaw = JB_AngleMod(b->cur_angles[YAW] + gaze_step);
+                        }
                         awy = JB_AngleMod(vel_y - init_side * theta_deg);
-                        VectorSet(aa, 0.0f, awy, 0.0f);
-                        AngleVectors(aa, aw, NULL, NULL);
-                        aw[2] = 0.0f; VectorNormalize(aw);
-                        jb_project_wish_to_ucmd(b, aw, 320.0f, ucmd);
+                        rel_rad = JB_AngleDiff(awy, pred_yaw) * (JB_PI / 180.0f);
+                        ucmd->forwardmove = (short)(320.0f * cosf(rel_rad));
+                        ucmd->sidemove = (short)(-320.0f * sinf(rel_rad));
                         ucmd->upmove = 280;
+                        b->ideal_angles[YAW] = ideal_y;
                         b->jump_cooldown = level.time + 0.18f;
                     }
                 }
@@ -18386,32 +18693,36 @@ void JB_ApplyHumanMovementLimits(edict_t *bot_ent, jb_bot_t *b, float dt, usercm
     bypass_hold = (urgent || nav_precision_exempt) ? true : false;
 
     /* 1. Lateral (A <-> D) human reversal cadence, dt-invariant 0.065s neutral coast & 40 Hz slew parity */
-    want_s_sign = (raw_s >= 48) ? 1 : ((raw_s <= -48) ? -1 : 0);
-    min_side_hold = (in_deep_water || air_trick) ? 0.24f : 0.34f;
-    max_side_slew = (int)(2800.0f * dt + 0.5f);
-    if (max_side_slew < 40)  max_side_slew = 40;
-    if (max_side_slew > 300) max_side_slew = 300;
+    {
+        qboolean sj_hop_switch = (bot_ent->groundentity && raw_u > 50 && b->strafe_jump_hops > 0 &&
+                                  level.time <= b->strafe_jump_until + 0.28f) ? true : false;
+        want_s_sign = (raw_s >= 48) ? 1 : ((raw_s <= -48) ? -1 : 0);
+        min_side_hold = (in_deep_water || air_trick) ? 0.24f : 0.34f;
+        max_side_slew = (int)(2800.0f * dt + 0.5f);
+        if (max_side_slew < 40)  max_side_slew = 40;
+        if (max_side_slew > 300) max_side_slew = 300;
 
-    if (!bypass_hold && b->human_side_coast_until > level.time &&
-        want_s_sign != 0 && b->human_side_sign != 0 && want_s_sign != b->human_side_sign)
-    {
-        raw_s = 0;
-        want_s_sign = 0;
-    }
-    else if (want_s_sign != 0 && b->human_side_sign != 0 && want_s_sign != b->human_side_sign)
-    {
-        if (!bypass_hold && (level.time - b->human_side_commit_time) < min_side_hold)
+        if (!bypass_hold && !sj_hop_switch && b->human_side_coast_until > level.time &&
+            want_s_sign != 0 && b->human_side_sign != 0 && want_s_sign != b->human_side_sign)
         {
-            /* Too fast for a human A<->D reversal -> lift finger to neutral coast (zero vibration!) */
             raw_s = 0;
             want_s_sign = 0;
         }
-        else if (!bypass_hold && abs((int)b->human_prev_side) >= 90)
+        else if (want_s_sign != 0 && b->human_side_sign != 0 && want_s_sign != b->human_side_sign)
         {
-            /* Mandatory dt-invariant 0.065s key-release coast beat (1 tick @ 10 Hz, 3 ticks @ 40 Hz!) */
-            raw_s = 0;
-            want_s_sign = 0;
-            b->human_side_coast_until = level.time + 0.065f;
+            if (!bypass_hold && !sj_hop_switch && (level.time - b->human_side_commit_time) < min_side_hold)
+            {
+                /* Too fast for a human A<->D reversal -> lift finger to neutral coast (zero vibration!) */
+                raw_s = 0;
+                want_s_sign = 0;
+            }
+            else if (!bypass_hold && !sj_hop_switch && abs((int)b->human_prev_side) >= 90)
+            {
+                /* Mandatory dt-invariant 0.065s key-release coast beat (1 tick @ 10 Hz, 3 ticks @ 40 Hz!) */
+                raw_s = 0;
+                want_s_sign = 0;
+                b->human_side_coast_until = level.time + 0.065f;
+            }
         }
     }
     if (raw_s != 0 && !bypass_hold)
@@ -18515,12 +18826,14 @@ void JB_ApplyHumanMovementLimits(edict_t *bot_ent, jb_bot_t *b, float dt, usercm
     }
     else if (!on_ladder_now)
     {
-        /* Crouch toggle floor (0.26s): prevents 10Hz/40Hz crouch-spam while preserving low ducts,
-         * bomb plant/defuse, and NEVER overwriting intentional +280 jumps into crouch! */
+        /* Asymmetric crouch toggle floor (0.12s release 1->0, 0.32s re-crouch 0->1):
+         * unlocks authentic 140-210 ms human micro-ducks while blocking crouch-tap spam, preserving
+         * low ducts, bomb plant/defuse, and NEVER overwriting intentional +280 jumps into crouch! */
         int want_cr = (raw_u < -50) ? 1 : 0;
         qboolean duct_crouch = (want_cr == 1 && b->crouch_until > level.time) ? true : false;
+        float cr_floor = b->human_crouch_state ? 0.12f : 0.32f;
         if (want_cr != b->human_crouch_state && !mandatory_crouch && !duct_crouch &&
-            b->human_crouch_time > 0.0f && (level.time - b->human_crouch_time) < 0.26f)
+            b->human_crouch_time > 0.0f && (level.time - b->human_crouch_time) < cr_floor)
         {
             if (raw_u > 50)
             {
