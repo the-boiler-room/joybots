@@ -53,7 +53,7 @@ static void KPX_AppendMotdBrandHeader (edict_t *ent, char *string, int *stringle
 	if (kpx_ver)
 	{
 		char kpx_line[96];
-		const char *src_line = "Built on Community Source (Steve Carratt, SilentDuck),";
+		const char *src_line = "Built on Community Source (Steve Carratt),";
 		const char *mm_line = "kpded2 (Monkey Harris) & Monkey Mod (MH, Tical, Snap)";
 		if (*yofs < 58)
 			*yofs = 58;

@@ -2534,6 +2534,8 @@ void teleporter_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_
 
 	// clear the velocity and hold them in place briefly
 	VectorClear (other->velocity);
+	other->client->kpx_fall_min_vz = 0.0f;
+	other->client->kpx_fall_impact_vz = 0.0f;
 	other->client->jumppad = 0;
 	other->client->nomove = false;
 	other->client->ps.pmove.pm_time = 160>>3;		// hold time

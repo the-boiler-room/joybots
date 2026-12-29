@@ -451,6 +451,8 @@ void trigger_push_touch (edict_t *self, edict_t *other, cplane_t *plane, csurfac
 		{
 			// don't take falling damage immediately from this
 			VectorCopy (other->velocity, other->client->oldvelocity);
+			other->client->kpx_fall_min_vz = 0.0f;
+			other->client->kpx_fall_impact_vz = 0.0f;
 			if ((self->spawnflags & 2) && (!dm_jumppad_lock || dm_jumppad_lock->value))
 			{
 				other->client->jumppad = 1;

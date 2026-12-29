@@ -535,6 +535,8 @@ P_FallingDamage
 void P_FallingDamage (edict_t *ent)
 {
 	float	delta;
+	float	stock_delta = 0.0f;
+	qboolean have_stock = false;
 	int		damage;
 	vec3_t	dir;
 
@@ -542,38 +544,57 @@ void P_FallingDamage (edict_t *ent)
 //		return;		// not in the player model
 
 	if (ent->movetype == MOVETYPE_NOCLIP || ent->deadflag)
-		return;
-
-	if (sv_fall_impact && sv_fall_impact->value)
 	{
-		// KPX: use the peak downward velocity captured at the moment of ground
-		// contact (ClientThink), immune to 10Hz sampling and landing jumps.
-		// Same curve as stock, so 1:1 at sv_gravity 800 and softer on low-grav.
-		if (ent->client->kpx_fall_impact_vz >= 0)
-			return;
-		delta = ent->client->kpx_fall_impact_vz;
 		ent->client->kpx_fall_impact_vz = 0;
-		if (deathmatch_value)
-			delta *= 0.9;
+		ent->client->kpx_fall_min_vz = 0;
+		return;
 	}
-	else
+
 	if ((ent->client->oldvelocity[2] < 0) && (ent->velocity[2] > ent->client->oldvelocity[2]) && (!ent->groundentity))
 	{
-		delta = ent->client->oldvelocity[2];
+		stock_delta = ent->client->oldvelocity[2];
+		have_stock = true;
 	}
-	else
+	else if (ent->groundentity && ent->client->oldvelocity[2] < 0)
 	{
-		if (!ent->groundentity || ent->client->oldvelocity[2] >= 0)
-			return;
-		delta = ent->velocity[2] - ent->client->oldvelocity[2];
+		stock_delta = ent->velocity[2] - ent->client->oldvelocity[2];
 
 		// Ridah, don't do damage so much as Q2 did
 		if (deathmatch_value)// && ent->client->oldvelocity[2] > -400)
 		{
-			delta *= 0.9;
+			stock_delta *= 0.9;
 		}
+		have_stock = true;
 	}
-	delta = delta*delta * 0.0001;
+
+	if (sv_fall_impact && sv_fall_impact->value)
+	{
+		// KPX: compute both velocity-impact delta and stock Kingpin delta and use
+		// the lesser of the two so drops, ramps, push pads, and minecart rides that
+		// do not hurt in vanilla stay harmless while landing-jumps still cannot
+		// amplify fall damage beyond actual impact speed.
+		float	kpx_vz = ent->client->kpx_fall_impact_vz;
+		float	kpx_delta;
+
+		ent->client->kpx_fall_impact_vz = 0;
+		if (!have_stock || kpx_vz >= 0)
+			return;
+		kpx_delta = kpx_vz;
+		if (deathmatch_value)
+			kpx_delta *= 0.9;
+
+		delta = kpx_delta * kpx_delta * 0.0001;
+		stock_delta = stock_delta * stock_delta * 0.0001;
+		if (stock_delta < delta)
+			delta = stock_delta;
+	}
+	else
+	{
+		ent->client->kpx_fall_impact_vz = 0;
+		if (!have_stock)
+			return;
+		delta = stock_delta * stock_delta * 0.0001;
+	}
 
 	// never take falling damage if completely underwater
 	if (ent->waterlevel == 3)
