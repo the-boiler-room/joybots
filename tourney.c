@@ -476,10 +476,10 @@ qboolean CheckExitLevel()
 	for (i = 1; i <= maxclients->value; i++)
 	{
 		edict_t	*ent = g_edicts + i;
-		if (ent->client->pers.connected)
+		if (ent->client->pers.connected && !JB_IsBot(ent))
 		{
 			count++;
-			if (ent->inuse && !JB_IsBot(ent))
+			if (ent->inuse)
 				votes[ent->client->mapvote]++;
 		}
 	}

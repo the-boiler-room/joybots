@@ -775,7 +775,8 @@ void ExitLevel (void)
 	JB_LevelExit ();
 
 	for_each_player (ent,i)
-		count++;
+		if (!JB_IsBot(ent))
+			count++;
 	if (!count && ResetServer(true))
 		return; // server reset instead
 

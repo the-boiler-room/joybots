@@ -2501,7 +2501,8 @@ qboolean ClientConnect (edict_t *ent, char *userinfo)
 		ent->client->pers.spectator = SPECTATING;
 	}
 
-	level.lastactive = level.time;
+	if (!JB_IsBot(ent))
+		level.lastactive = level.time;
 
 	return true;
 }
@@ -2602,7 +2603,24 @@ skiplist:
 	ent->client->team = 0;
 
 	if (!JB_IsBot(ent))
+	{
 		JB_OnHumanDisconnect(ent);
+		if (!(kpded2 && ent->client->ping < 0))
+		{
+			int humans = 0;
+			for (i = 1; i <= maxclients->value; i++)
+			{
+				edict_t *other = g_edicts + i;
+				if (other != ent && other->client && other->client->pers.connected && !JB_IsBot(other))
+				{
+					humans++;
+					break;
+				}
+			}
+			if (!humans)
+				ResetServer(true);
+		}
+	}
 }
 
 //==============================================================
@@ -2647,7 +2665,8 @@ void ClientThink (edict_t *ent, usercmd_t *ucmd)
 
 	client = ent->client;
 
-	level.lastactive = level.time;
+	if (!JB_IsBot(ent))
+		level.lastactive = level.time;
 	client->pers.nocontact = 0;
 
 	if (client->resp.kickdelay)
