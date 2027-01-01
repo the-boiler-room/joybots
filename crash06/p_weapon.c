@@ -3789,12 +3789,53 @@ void Weapon_grenade (edict_t *ent)
 // MH: added for molotov flame damage
 static void molotovflame_Touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf)
 {
+	if (!other || !other->inuse || !other->takedamage || other->deadflag)
+		return;
+
 	if (self->timestamp > level.time)
 		return;
 
-	self->timestamp = level.time + FRAMETIME;
+	self->timestamp = level.time + 0.1f;
 
-	T_Damage (other, other, self->owner, vec3_origin, other->s.origin, vec3_origin, self->dmg, self->dmg, 0, MOD_FLAMETHROWER);	
+	T_Damage (other, other, self->owner, vec3_origin, other->s.origin, vec3_origin, self->dmg, self->dmg, 0, MOD_FLAMETHROWER);
+
+	// KPX: walking through burning Molotov ground fire should also ignite living targets
+	// (bots and humans alike) instead of dealing damage while leaving EF_FLAMETHROWER off.
+	if (other->client && !other->deadflag && other->health > 0 && other->waterlevel <= 1)
+	{
+		qboolean friendly_immune = (self->owner && other != self->owner
+			&& deathmatch->value && teamplay->value
+			&& ((int)dmflags->value & DF_NO_FRIENDLY_FIRE)
+			&& OnSameTeam (other, self->owner)
+			&& !other->client->pers.friendly_vulnerable);
+		if (!friendly_immune && other->onfiretime < 15)
+		{
+			other->onfiretime = 15;
+			other->onfireent = self->owner;
+			if (other->pain_debounce_time < level.time)
+			{
+				other->pain_debounce_time = level.time + 5;
+				if (other->gender == GENDER_FEMALE)
+				{
+					if (other->health > 80)
+						Voice_Specific (other, other->owner, female_specific, 8);
+					else if (other->health > 40)
+						Voice_Specific (other, other->owner, female_specific, 7);
+					else
+						Voice_Specific (other, other->owner, female_specific, 6);
+				}
+				else if (other->gender == GENDER_MALE)
+				{
+					if (other->health > 80)
+						Voice_Specific (other, other->owner, male_specific, 12);
+					else if (other->health > 40)
+						Voice_Specific (other, other->owner, male_specific, 11);
+					else
+						Voice_Specific (other, other->owner, male_specific, 10);
+				}
+			}
+		}
+	}
 }
 
 void ThrowFlamingStuff (edict_t *self, char *modelname, float speed, vec3_t origin)
@@ -3845,31 +3886,59 @@ float find_distance (edict_t *ent, vec3_t org)
 
 void molotov_Explode (edict_t *ent)
 {
-	vec3_t		origin, vec;
+	vec3_t		origin, probe_up;
 	trace_t		tr;
 	edict_t	*e = NULL;
 	float	dist, dmg;
 	int w;
 
 	if (!ent->waterlevel){
+		{
+			// MH: make sure there's space for the flame
+			// KPX: pull back off impact walls/floors BEFORE findradius & CanDamage so
+			// flush brush hits never start in solid and silently fail line-of-sight checks.
+			vec3_t mins, maxs;
+			VectorSet(mins, -16, -16, 0);
+			VectorSet(maxs, 16, 16, 24);
+			VectorMA (ent->s.origin, -FRAMETIME, ent->velocity, origin);
+			tr = gi.trace( origin, mins, maxs, ent->s.origin, ent, MASK_SOLID );
+			if (!tr.startsolid)
+				VectorCopy(tr.endpos, origin);
+			else
+				VectorCopy(ent->s.origin, origin);
+			VectorCopy(origin, probe_up);
+			probe_up[2] += 12.0f;
+			tr = gi.trace( origin, vec3_origin, vec3_origin, probe_up, ent, MASK_SOLID );
+			VectorCopy(tr.endpos, ent->s.origin);
+		}
 
 		while (e = findradius(e, ent->s.origin, ent->dmg_radius))
 		{
-			if (e->client)
+			if (e->client && e->takedamage && !e->deadflag && e->health > 0 && e->waterlevel <= 1)
 			{
+				qboolean direct_hit = (ent->enemy == e);
+				qboolean friendly_immune = (ent->owner && e != ent->owner
+					&& deathmatch->value && teamplay->value
+					&& ((int)dmflags->value & DF_NO_FRIENDLY_FIRE)
+					&& OnSameTeam (e, ent->owner)
+					&& !e->client->pers.friendly_vulnerable);
+				if (friendly_immune)
+					continue;
 				// MH: ramped damage instead of 4 bands
 				dist = VectorDistance(e->s.origin, ent->s.origin);
-				dmg = 1.3 - (dist / ent->dmg_radius) * 1.2;
-				if (dmg > 1)
-					dmg = 1;
+				dmg = 1.3f - (dist / ent->dmg_radius) * 1.2f;
+				if (dmg > 1.0f)
+					dmg = 1.0f;
+				if (dmg < 0.1f)
+					dmg = 0.1f;
 				dmg *= ent->radius_dmg;
 				// MH: check if already more on fire
-				if (e->onfiretime >= dmg)
+				if (e->onfiretime >= (int)dmg)
 					continue;
-				// MH: check not blocked by door/etc
-				if (!CanDamage(e, ent))
+				// MH: check not blocked by door/etc (direct bottle hit always ignites)
+				if (!direct_hit && !CanDamage(e, ent))
 					continue;
-				e->onfiretime = dmg;
+				e->onfiretime = (int)dmg;
 
 				e->onfireent = ent->owner;
 				// MH: don't scream if not much damage
@@ -3894,16 +3963,6 @@ void molotov_Explode (edict_t *ent)
 					}
 				}
 			}
-		}
-
-		{
-			// MH: make sure there's space for the flame
-			vec3_t mins, maxs;
-			VectorSet(mins, -16, -16, 0);
-			VectorSet(maxs, 16, 16, 24);
-			VectorMA (ent->s.origin, -FRAMETIME, ent->velocity, origin);
-			tr = gi.trace( origin, mins, maxs, ent->s.origin, ent, MASK_SOLID );
-			VectorCopy(tr.endpos, origin);
 		}
 
 		// MH: changed speed
