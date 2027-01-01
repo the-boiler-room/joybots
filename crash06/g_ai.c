@@ -3450,6 +3450,7 @@ void ai_runFLASHLIGHT ( edict_t *self, float dist )
 	VectorCopy (tr.endpos, light->s.origin);
 	light->s.renderfx |= RF_BEAM;
 	light->s.effects |= EF_FLASHLIGHT;
+	light->s.frame = KPX_FL_ENCODE_OWNER((int)(self - g_edicts));
 	light->nextthink = level.time + 0.1;
 	light->think = G_FreeEdict;
 	gi.linkentity (light);

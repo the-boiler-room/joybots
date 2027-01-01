@@ -663,6 +663,7 @@ void player_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damag
 	self->kpx_frozen_drip = false;
 	KPX_ClearDoorHold (self);
 	KPX_DoorClearOpener (self);
+	G_ClearClientFlashlight (self);
 
 	self->maxs[2] = -4;
 
@@ -1418,6 +1419,7 @@ void PutClientInServer (edict_t *ent)
 		qboolean	saved_has_death = client->kpx_has_death_origin;
 
 		VectorCopy (client->kpx_last_death_origin, saved_death_origin);
+		G_ClearClientFlashlight (ent);
 		saved = client->pers;
 		ping = client->ping;
 		saved_framerate = client->framerate;
@@ -2576,7 +2578,8 @@ skiplist:
 		ent->solid = SOLID_NOT;
 		ent->svflags = SVF_NOCLIENT;
 		ent->inuse = false;
-		Think_FlashLight(ent);
+		G_ClearClientFlashlight (ent);
+		KPX_VRResetClientSlot (ent);
 
 		// inform any chasers
 		for (i = 1; i <= maxclients->value; i++)

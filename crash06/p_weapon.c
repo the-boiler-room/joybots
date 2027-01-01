@@ -946,9 +946,35 @@ void NoAmmoWeaponChange (edict_t *ent)
 /*
 Think_FlashLight
 */
+static void Flashlight_WatchdogThink (edict_t *self)
+{
+	if (self->owner && g_edicts && self->owner >= g_edicts &&
+		self->owner < g_edicts + globals.num_edicts &&
+		self->owner->inuse && self->owner->client &&
+		self->owner->client->flashlight == self)
+	{
+		self->owner->client->flashlight = NULL;
+	}
+	G_FreeEdict (self);
+}
+
+void G_ClearClientFlashlight (edict_t *ent)
+{
+	edict_t *light;
+
+	if (!ent || !ent->client)
+		return;
+	light = ent->client->flashlight;
+	ent->client->flashlight = NULL;
+	if (light && g_edicts && light >= g_edicts && light < g_edicts + globals.num_edicts &&
+		light->inuse && light->owner == ent && (light->s.effects & EF_FLASHLIGHT))
+	{
+		G_FreeEdict (light);
+	}
+}
+
 void Think_FlashLight (edict_t *ent)
 {
-
 	trace_t tr;
 	vec3_t	forward;
 	vec3_t	end;
@@ -956,40 +982,51 @@ void Think_FlashLight (edict_t *ent)
 	edict_t	*light;
 	vec3_t	angles, origin;
 
-	if (ent->health < 1)
+	if (!ent || !ent->client || !ent->client->flashlight)
 		return;
 
-	if (ent->client->flashlight)
+	if (!ent->inuse || ent->health < 1 || ent->deadflag || ent->solid == SOLID_NOT)
 	{
-		VectorCopy (ent->client->v_angle, angles);
-		VectorCopy (ent->s.origin, origin);
-		AngleVectors (angles, forward, NULL, NULL);
-		VectorCopy (origin, end);
-		VectorMA (end, 8194, forward, end);
-
-		VectorSet (mins, -8, -8, -8 );
-		VectorSet (maxs, 8, 8, 8);
-
-		tr = gi.trace (ent->s.origin, mins, maxs, end, ent, MASK_SHOT);
-
-		if (((tr.ent) && (tr.ent->s.renderfx2 & RF2_SURF_ALPHA)) || ((tr.contents & MASK_ALPHA))) 
-		{
-			vec3_t	start;
-			VectorCopy (tr.endpos, start);
-			VectorMA (start, 8, forward, start);
-			tr = gi.trace (start, mins, maxs, end, ent, MASK_SHOT);
-		}
-
-		light = G_Spawn();
-		VectorCopy (tr.endpos, light->s.origin);
-		light->s.renderfx |= RF_BEAM;
-		light->s.effects |= EF_FLASHLIGHT;
-		light->nextthink = level.time + FRAMETIME;
-		light->think = G_FreeEdict;
-		gi.linkentity (light);
+		G_ClearClientFlashlight (ent);
+		return;
 	}
 
+	light = ent->client->flashlight;
+	if (!g_edicts || light < g_edicts || light >= g_edicts + globals.num_edicts ||
+		!light->inuse || light->owner != ent || !(light->s.effects & EF_FLASHLIGHT))
+	{
+		ent->client->flashlight = NULL;
+		return;
+	}
 
+	VectorCopy (ent->client->v_angle, angles);
+	VectorCopy (ent->s.origin, origin);
+	origin[2] += ent->viewheight;
+	AngleVectors (angles, forward, NULL, NULL);
+	VectorCopy (origin, end);
+	VectorMA (end, 8194, forward, end);
+
+	VectorSet (mins, -2, -2, -2);
+	VectorSet (maxs, 2, 2, 2);
+
+	tr = gi.trace (origin, mins, maxs, end, ent, MASK_SHOT);
+
+	if (((tr.ent) && (tr.ent->s.renderfx2 & RF2_SURF_ALPHA)) || ((tr.contents & MASK_ALPHA)))
+	{
+		vec3_t	start;
+		VectorCopy (tr.endpos, start);
+		VectorMA (start, 8, forward, start);
+		tr = gi.trace (start, mins, maxs, end, ent, MASK_SHOT);
+	}
+
+	VectorCopy (tr.endpos, light->s.origin);
+	light->owner = ent;
+	light->s.renderfx |= RF_BEAM;
+	light->s.effects |= EF_FLASHLIGHT;
+	light->s.frame = KPX_FL_ENCODE_OWNER((int)(ent - g_edicts));
+	light->think = Flashlight_WatchdogThink;
+	light->nextthink = level.time + 0.5f;
+	gi.linkentity (light);
 }
 
 /*

@@ -577,7 +577,7 @@ void MoveClientToIntermission (edict_t *ent)
 	ent->client->chase_target = NULL;
 	ent->client->newweapon = ent->client->pers.weapon = NULL;
 	ChangeWeapon (ent);
-	Think_FlashLight(ent);
+	G_ClearClientFlashlight (ent);
 }
 
 /*

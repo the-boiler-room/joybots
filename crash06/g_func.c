@@ -1955,9 +1955,23 @@ static void KPX_DoorStealthDone (edict_t *self)
 		m->suppress_end = false;
 
 	if (m && m->is_rot)
+	{
+		vec_t *goal = m->going_up ? self->moveinfo.end_angles : self->moveinfo.start_angles;
+		VectorCopy (goal, self->s.angles);
 		VectorClear (self->avelocity);
-	else
+		gi.linkentity (self);
+	}
+	else if (m)
+	{
+		vec_t *goal = m->going_up ? self->moveinfo.end_origin : self->moveinfo.start_origin;
+		VectorCopy (goal, self->s.origin);
 		VectorClear (self->velocity);
+		gi.linkentity (self);
+	}
+	else
+	{
+		VectorClear (self->velocity);
+	}
 	if (self->moveinfo.endfunc)
 		self->moveinfo.endfunc (self);
 }
@@ -2282,8 +2296,10 @@ static kpx_door_mod_t *KPX_DoorStartStealth (edict_t *self, edict_t *opener, qbo
 	if (total_dist < 0.01f)
 		total_dist = rem;
 
-	if (!m || rem < 0.01f)
+	if (!m || rem < 0.01f || (!is_rot && self->moveinfo.speed >= 500.0f))
 	{
+		if (m)
+			memset (m, 0, sizeof(*m));
 		if (is_rot)
 			AngleMove_Calc (self, going_up ? door_hit_top : door_hit_bottom);
 		else
@@ -2319,7 +2335,19 @@ static kpx_door_mod_t *KPX_DoorStartStealth (edict_t *self, edict_t *opener, qbo
 	}
 
 	self->moveinfo.endfunc = going_up ? door_hit_top : door_hit_bottom;
-	KPX_DoorSetStealthVelocity (self, m);
+	if (level.current_entity == ((self->flags & FL_TEAMSLAVE) ? self->teammaster : self))
+	{
+		KPX_DoorSetStealthVelocity (self, m);
+	}
+	else
+	{
+		if (is_rot)
+			VectorClear (self->avelocity);
+		else
+			VectorClear (self->velocity);
+		self->think = KPX_DoorStealthThink;
+		self->nextthink = level.time + FRAMETIME;
+	}
 	return m;
 }
 

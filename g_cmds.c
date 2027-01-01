@@ -45,6 +45,7 @@ void Cmd_Spec_f (edict_t *self)
 	if (self->client->pers.spectator == SPECTATING)
 		return;
 
+	G_ClearClientFlashlight (self);
 	if (self->solid != SOLID_NOT)
 		DropCash(self);
 
@@ -1775,20 +1776,39 @@ void Cmd_Hud_f (edict_t *ent)
 
 void Cmd_Flashlight_f (edict_t *ent)
 {
-	if (ent->solid == SOLID_NOT || ent->deadflag)
+	if (ent->solid == SOLID_NOT || ent->deadflag || ent->health < 1)
+	{
+		G_ClearClientFlashlight (ent);
+		if (ent->client->kpx_client && !JB_IsBot (ent))
+		{
+			gi.WriteByte (svc_stufftext);
+			gi.WriteString ("\177p vrfl 0\n");
+			gi.unicast (ent, true);
+		}
 		return;
+	}
 
 	if (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])
 	{
-		ent->client->flashlight = G_Spawn();
-		ent->client->flashlight->s.renderfx |= RF_BEAM;
-		ent->client->flashlight->s.effects |= EF_FLASHLIGHT;
-		Think_FlashLight(ent);
+		edict_t *light = G_Spawn ();
+		light->classname = "flashlight";
+		light->owner = ent;
+		light->s.renderfx |= RF_BEAM;
+		light->s.effects |= EF_FLASHLIGHT;
+		light->s.frame = KPX_FL_ENCODE_OWNER((int)(ent - g_edicts));
+		ent->client->flashlight = light;
+		Think_FlashLight (ent);
 	}
 	else if (ent->client->flashlight)
 	{
-		G_FreeEdict(ent->client->flashlight);
-		ent->client->flashlight = NULL;
+		G_ClearClientFlashlight (ent);
+	}
+
+	if (ent->client->kpx_client && !JB_IsBot (ent))
+	{
+		gi.WriteByte (svc_stufftext);
+		gi.WriteString (ent->client->flashlight ? "\177p vrfl 1\n" : "\177p vrfl 0\n");
+		gi.unicast (ent, true);
 	}
 }
 

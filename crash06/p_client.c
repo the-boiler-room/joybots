@@ -811,6 +811,7 @@ void player_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damag
 
 	self->s.sound = 0;
 	self->client->weapon_sound = 0;
+	G_ClearClientFlashlight (self);
 
 	self->maxs[2] = -8;
 
@@ -1009,6 +1010,7 @@ void player_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damag
 				self->client->anim_end = FRAME_death4_13;
 				break;
 			}
+			self->client->framehold = 0;
 			if (meansOfDeath!=MOD_RESTART)
 			gi.sound (self, CHAN_VOICE, gi.soundindex(va("*death%i.wav", (rand()%4)+1)), 1, ATTN_NORM, 0);
 		}
@@ -1747,6 +1749,7 @@ void PutClientInServer (edict_t *ent)
 	{
 		int saved_framerate = client->framerate;
 		KPX_CrashKickAirlockClear (ent);
+		G_ClearClientFlashlight (ent);
 		saved = client->pers;
 		memset (client, 0, sizeof(*client));
 		client->pers = saved;
@@ -3403,6 +3406,8 @@ void ClientDisconnect (edict_t *ent)
 	{
 		KPX_DoorClearOpener (ent);
 		KPX_CrashKickClear (ent);
+		G_ClearClientFlashlight (ent);
+		KPX_VRResetClientSlot (ent);
 		KPX_CrashBal_OnDisconnect (ent);
 		// snap, bombholder drops bomb now if they disconnect
 		if(ent->crashType == CRASH_BOMBHOLDER){ 
@@ -4424,6 +4429,23 @@ car_resume:
 				}
 			}
 		}
+	}
+
+	// Allow unassigned freecam spectators to click Fire to enter chasecam directly
+	if (!level.intermissiontime && !ent->deadflag
+		&& ent->movetype == MOVETYPE_NOCLIP
+		&& client->pers.spectator == SPECTATING
+		&& !client->chase_target
+		&& maxclients->value > 1
+		&& client->showscores != SCORE_JB_MENU
+		&& client->showscores != SCORE_MAP_VOTE
+		&& (client->latched_buttons & BUTTON_ATTACK)
+		&& level.framenum > client->resp.enterframe + (framerate / 2))
+	{
+		client->chasemode = CHASE_INIT;
+		client->chase_check = level.framenum;
+		ChaseNext (ent, 0);
+		client->latched_buttons &= ~BUTTON_ATTACK;
 	}
 
 	// fire weapon from final position if needed

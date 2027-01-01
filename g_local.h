@@ -938,6 +938,10 @@ qboolean Add_Ammo (edict_t *ent, gitem_t *item, int count);
 void Touch_Item (edict_t *ent, edict_t *other, cplane_t *plane, csurface_t *surf);
 // JOSEPH 6-JAN-99
 edict_t *Shot_Drop_Item (edict_t *ent, gitem_t *item, char* modeloverride);
+#define KPX_FL_FRAME_MAGIC 0x4C00
+#define KPX_FL_ENCODE_OWNER(entnum) (((entnum) > 0 && (entnum) < 1024) ? (KPX_FL_FRAME_MAGIC | ((entnum) & 0x03FF)) : 0)
+void G_ClearClientFlashlight (edict_t *ent);
+void KPX_VRResetClientSlot (edict_t *ent);
 void Think_FlashLight (edict_t *ent);
 
 //

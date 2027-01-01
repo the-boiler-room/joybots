@@ -106,6 +106,8 @@ void Cmd_Spec_f (edict_t *self)
 	if (self->client->pers.spectator == SPECTATING && self->client->pers.team == 0)
 		return;
 
+	G_ClearClientFlashlight (self);
+
 	// snap - server overflow protection (MH: removed - handled in Cmd_Join_f)
 /*	if (level.framenum < (self->switch_teams_frame + 20))
 	{
@@ -1643,7 +1645,15 @@ void SelectNextItem (edict_t *ent, int itflags)
 	{
 		ChaseNext(ent, 0);
 		return;
-	} else
+	}
+	else if (ent->movetype == MOVETYPE_NOCLIP && cl->pers.spectator == SPECTATING && maxclients->value > 1)
+	{
+		cl->chasemode = CHASE_INIT;
+		cl->chase_check = level.framenum;
+		ChaseNext(ent, 0);
+		return;
+	}
+	else
 		Cmd_Help_f (ent, 1);
 /*
 	// scan  for the next valid one
@@ -1690,7 +1700,15 @@ void SelectPrevItem (edict_t *ent, int itflags)
 	{
 		ChasePrev(ent);
 		return;
-	} else
+	}
+	else if (ent->movetype == MOVETYPE_NOCLIP && cl->pers.spectator == SPECTATING && maxclients->value > 1)
+	{
+		cl->chasemode = CHASE_INIT;
+		cl->chase_check = level.framenum;
+		ChasePrev(ent);
+		return;
+	}
+	else
 		Cmd_Help_f (ent, 1);
 /*
 	// scan  for the next valid one
@@ -3224,10 +3242,40 @@ void Cmd_Hud_f (edict_t *ent)
 
 void Cmd_Flashlight_f (edict_t *ent)
 {
+	if (ent->solid == SOLID_NOT || ent->deadflag || ent->health < 1)
+	{
+		G_ClearClientFlashlight (ent);
+		if (ent->client->pers.kpx_client && !JB_IsBot (ent))
+		{
+			gi.WriteByte (svc_stufftext);
+			gi.WriteString ("\177p vrfl 0\n");
+			gi.unicast (ent, true);
+		}
+		return;
+	}
+
 	if (!ent->client->flashlight && ent->client->pers.inventory[ITEM_INDEX(FindItem("Flashlight"))])
-		ent->client->flashlight = true;
-	else
-		ent->client->flashlight = false;
+	{
+		edict_t *light = G_Spawn ();
+		light->classname = "flashlight";
+		light->owner = ent;
+		light->s.renderfx |= RF_BEAM;
+		light->s.effects |= EF_FLASHLIGHT;
+		light->s.frame = KPX_FL_ENCODE_OWNER((int)(ent - g_edicts));
+		ent->client->flashlight = light;
+		Think_FlashLight (ent);
+	}
+	else if (ent->client->flashlight)
+	{
+		G_ClearClientFlashlight (ent);
+	}
+
+	if (ent->client->pers.kpx_client && !JB_IsBot (ent))
+	{
+		gi.WriteByte (svc_stufftext);
+		gi.WriteString (ent->client->flashlight ? "\177p vrfl 1\n" : "\177p vrfl 0\n");
+		gi.unicast (ent, true);
+	}
 }
 
 

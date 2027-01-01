@@ -1574,9 +1574,23 @@ static void KPX_DoorStealthDone (edict_t *self)
 		m->suppress_end = false;
 
 	if (m && m->is_rot)
+	{
+		vec_t *goal = m->going_up ? self->moveinfo.end_angles : self->moveinfo.start_angles;
+		VectorCopy (goal, self->s.angles);
 		VectorClear (self->avelocity);
-	else
+		gi.linkentity (self);
+	}
+	else if (m)
+	{
+		vec_t *goal = m->going_up ? self->moveinfo.end_origin : self->moveinfo.start_origin;
+		VectorCopy (goal, self->s.origin);
 		VectorClear (self->velocity);
+		gi.linkentity (self);
+	}
+	else
+	{
+		VectorClear (self->velocity);
+	}
 	if (self->moveinfo.endfunc)
 		self->moveinfo.endfunc (self);
 }
@@ -1902,8 +1916,10 @@ static void KPX_DoorStartStealth (edict_t *self, edict_t *opener, qboolean is_ro
 	if (total_dist < 0.01f)
 		total_dist = rem;
 
-	if (!m || rem < 0.01f)
+	if (!m || rem < 0.01f || (!is_rot && self->moveinfo.speed >= 500.0f))
 	{
+		if (m)
+			memset (m, 0, sizeof(*m));
 		if (is_rot)
 			AngleMove_Calc (self, going_up ? door_hit_top : door_hit_bottom);
 		else
@@ -1937,16 +1953,40 @@ static void KPX_DoorStartStealth (edict_t *self, edict_t *opener, qboolean is_ro
 	}
 
 	self->moveinfo.endfunc = going_up ? door_hit_top : door_hit_bottom;
-	stealth_spd = m->normal_speed * 0.25f;
-	if (stealth_spd < 1.0f)
-		stealth_spd = 1.0f;
+	if (level.current_entity == ((self->flags & FL_TEAMSLAVE) ? self->teammaster : self))
+	{
+		stealth_spd = m->normal_speed * 0.25f;
+		if (stealth_spd < 1.0f)
+			stealth_spd = 1.0f;
 
-	if (is_rot)
-		VectorScale (delta, stealth_spd / rem, self->avelocity);
+		if (rem <= stealth_spd * FRAMETIME * 1.05f)
+		{
+			if (is_rot)
+				VectorScale (delta, 1.0f / FRAMETIME, self->avelocity);
+			else
+				VectorScale (delta, 1.0f / FRAMETIME, self->velocity);
+			self->think = KPX_DoorStealthDone;
+			self->nextthink = level.time + FRAMETIME;
+		}
+		else
+		{
+			if (is_rot)
+				VectorScale (delta, stealth_spd / rem, self->avelocity);
+			else
+				VectorScale (delta, stealth_spd / rem, self->velocity);
+			self->think = KPX_DoorStealthThink;
+			self->nextthink = level.time + FRAMETIME;
+		}
+	}
 	else
-		VectorScale (delta, stealth_spd / rem, self->velocity);
-	self->think = KPX_DoorStealthThink;
-	self->nextthink = level.time + FRAMETIME;
+	{
+		if (is_rot)
+			VectorClear (self->avelocity);
+		else
+			VectorClear (self->velocity);
+		self->think = KPX_DoorStealthThink;
+		self->nextthink = level.time + FRAMETIME;
+	}
 }
 
 static void KPX_DoorTrackNonStealthPull (edict_t *self, edict_t *opener,

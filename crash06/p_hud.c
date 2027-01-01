@@ -332,7 +332,7 @@ void ScoreboardFooter(char *string, edict_t *ent)
 		if (!ent->client->chase_target)
 		{
 			if (!ent->client->pers.team)
-				strcpy(entry, "xm -105 yb -50 dmstr 773 \"hit ACTIVATE to chase\" ");
+				strcpy(entry, "xm -145 yb -50 dmstr 773 \"hit FIRE or ACTIVATE to chase\" ");
 		}
 		else if (ent->client->chase_target->client)
 		{
@@ -359,9 +359,12 @@ void ScoreboardFooter(char *string, edict_t *ent)
 	}
 	if (entry[0])
 	{
+		int max_len = KPX_MaxLayout (ent, 1024);
+		if (max_len > 1399)
+			max_len = 1399;
 		j = strlen(entry);
 		stringlength = strlen(string);
-		if (stringlength + j < 1024)
+		if (stringlength + j < max_len)
 			strcpy (string + stringlength, entry);
 	}
 }
@@ -416,6 +419,7 @@ snap, this is set right before intermission based on who wins
 
 	ent->playing_ingame = FALSE; // MH:
 	killscope(ent); // MH: reset mouse sensitivity
+	G_ClearClientFlashlight (ent);
 
 	// add the layout
 
@@ -1677,7 +1681,7 @@ void MOTDScoreboardMessage (edict_t *ent)
 		Com_sprintf (lim_line, sizeof(lim_line), "Map limit: None  |  Round limit: %dm", rt);
 	else
 		Com_sprintf (lim_line, sizeof(lim_line), "Public mode - please join in.");
-	footer_reserve = 68 + (int)strlen (mode_line) + (int)strlen (lim_line);
+	footer_reserve = 136 + (int)strlen (mode_line) + (int)strlen (lim_line);
 
 	yofs = 110 - num_MOTD_lines * 10;
 	if (yofs < 0)
@@ -1708,6 +1712,8 @@ void MOTDScoreboardMessage (edict_t *ent)
 			stringlength += j;
 		}
 	}
+
+	ScoreboardFooter (string, ent);
 
 	gi.WriteByte (svc_layout);
 	gi.WriteString (string);
