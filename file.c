@@ -465,7 +465,7 @@ qboolean CheckFileExists(const char *file)
 		return true;
 	// assume kpdm1-5 and team_pv/rc/sr are available if pak0.pak exists
 	if (!Q_stricmp(file,"maps/kpdm1.bsp") || !Q_stricmp(file,"maps/kpdm2.bsp") || !Q_stricmp(file,"maps/kpdm3.bsp") || !Q_stricmp(file,"maps/kpdm4.bsp") || !Q_stricmp(file,"maps/kpdm5.bsp")
-			|| !Q_stricmp(file,"maps/team_pv.bsp") || !Q_stricmp(file,"maps/teamp_rc.bsp") || !Q_stricmp(file,"maps/team_sr.bsp"))
+			|| !Q_stricmp(file,"maps/team_pv.bsp") || !Q_stricmp(file,"maps/team_rc.bsp") || !Q_stricmp(file,"maps/team_sr.bsp"))
 		return !access("main/pak0.pak", 4);
 	return false;
 }
