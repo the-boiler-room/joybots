@@ -2310,6 +2310,18 @@ void ClientBegin (edict_t *ent)
 			gi.unicast(ent, true);
 		}
 
+		// KPX: stock Kingpin 1.21 / non-KPX clients refuse to forward +/- commands in Cmd_ForwardToServer,
+		// so define harmless client aliases allowing `bind q "+kick"` and `bind g "+quicknade"` on all clients.
+		if (!JB_IsBot(ent))
+		{
+			gi.WriteByte(svc_stufftext);
+			if (!ent->client->pers.kpx_client)
+				gi.WriteString("alias +kick \"legkick\"\nalias -kick \"\"\nalias +quicknade \"quicknade\"\nalias -quicknade \"\"\n");
+			else
+				gi.WriteString("alias +quicknade \"quicknade\"\nalias -quicknade \"\"\n");
+			gi.unicast(ent, true);
+		}
+
 		// MH: clear the respawning variables
 		InitClientResp (ent->client);
 

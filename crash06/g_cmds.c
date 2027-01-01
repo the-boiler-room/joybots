@@ -5132,9 +5132,9 @@ void ClientCommand (edict_t *ent)
 		Cmd_QuickNade_f (ent);
 	else if (Q_stricmp (cmd, "-quicknade") == 0)
 		return;
-	// KPX Crash kick button (+kick / legkick / doorkick / meleekick)
-	else if (Q_stricmp (cmd, "+kick") == 0 || Q_stricmp (cmd, "legkick") == 0
-		|| Q_stricmp (cmd, "doorkick") == 0 || Q_stricmp (cmd, "meleekick") == 0)
+	// KPX Crash kick button (+kick / bare kick / legkick / doorkick / meleekick)
+	else if (Q_stricmp (cmd, "+kick") == 0 || (Q_stricmp (cmd, "kick") == 0 && gi.argc () == 1)
+		|| Q_stricmp (cmd, "legkick") == 0 || Q_stricmp (cmd, "doorkick") == 0 || Q_stricmp (cmd, "meleekick") == 0)
 		Cmd_CrashKick_f (ent);
 	else if (Q_stricmp (cmd, "-kick") == 0)
 		return;
