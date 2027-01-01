@@ -1539,7 +1539,7 @@ void bfg_explode (edict_t *self)
 		}
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 	self->s.frame++;
 	if (self->s.frame == 5)
 		self->think = G_FreeEdict;
@@ -1574,7 +1574,7 @@ void bfg_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf
 	self->s.sound = 0;
 	self->s.effects &= ~EF_ANIM_ALLFAST;
 	self->think = bfg_explode;
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 	self->enemy = other;
 
 	gi.WriteByte (svc_temp_entity);

@@ -372,12 +372,12 @@ foundspot:
 
 		pitch_diff = AngleDiff( ent->s.angles[PITCH], angles[PITCH] );
 
-		if (fabs(pitch_diff) > 120*FRAMETIME)
+		if (fabs(pitch_diff) > 120 * 0.1f)
 		{
 			if (pitch_diff > 0)
-				pitch_diff =  120*FRAMETIME;
+				pitch_diff =  120 * 0.1f;
 			else
-				pitch_diff = -120*FRAMETIME;
+				pitch_diff = -120 * 0.1f;
 		}
 
 //		if (pitch_diff)
@@ -586,7 +586,7 @@ void M_MoveFrame (edict_t *self)
 		highest_frame = move->lastframe;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 
 	if ((self->cast_info.nextframe) && (self->cast_info.nextframe >= lowest_frame) && (self->cast_info.nextframe <= highest_frame))
 	{
@@ -898,7 +898,7 @@ void cast_triggered_spawn_use (edict_t *self, edict_t *other, edict_t *activator
 {
 	// we have a one frame delay here so we don't telefrag the guy who activated us
 	self->think = cast_triggered_spawn;
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 
 // Ridah, try to add them to the character list
 	if (!AddCharacterToGame(self))
@@ -996,7 +996,7 @@ qboolean cast_start (edict_t *self)
 	if (!self->moral)
 		self->moral = ((int)self->s.origin[0]) % MORAL_MAX;
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 	self->svflags |= SVF_MONSTER;
 	self->s.renderfx |= RF_FRAMELERP;
 	self->takedamage = DAMAGE_AIM;
@@ -1193,7 +1193,7 @@ void cast_start_go (edict_t *self)
 	}
 
 	self->think = cast_think;
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void walking_cast_start_go (edict_t *self)

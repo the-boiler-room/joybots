@@ -80,7 +80,7 @@ gibs
 void gib_think (edict_t *self)
 {
 	self->s.frame++;
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 
 	if (self->s.frame == 10)
 	{
@@ -112,7 +112,7 @@ void gib_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf
 		{
 			self->s.frame++;
 			self->think = gib_think;
-			self->nextthink = level.time + FRAMETIME;
+			self->nextthink = level.time + 0.1f;
 		}
 	}
 }
@@ -147,7 +147,7 @@ void gib_touchacid (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *
 		{
 			self->s.frame++;
 			self->think = gib_think;
-			self->nextthink = level.time + FRAMETIME;
+			self->nextthink = level.time + 0.1f;
 		}
 	}
 }
@@ -773,7 +773,7 @@ Just for the debugging level.  Don't use
 void TH_viewthing(edict_t *ent)
 {
 	ent->s.frame = (ent->s.frame + 1) % 7;
-	ent->nextthink = level.time + FRAMETIME;
+	ent->nextthink = level.time + 0.1f;
 }
 
 void SP_viewthing(edict_t *ent)
@@ -3992,7 +3992,7 @@ void SP_sfx_beacon (edict_t *ent)
 void misc_model_think (edict_t *self)
 {
 	self->s.frame++;
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 // KPX: Deferred droptofloor for legacy custom-model pickup props (e.g. item_pack trees on bom_cold/bom_heat)
@@ -4018,7 +4018,7 @@ void misc_model_droptofloor (edict_t *ent)
 	if (ent->spawnflags & 1)
 	{
 		ent->think = misc_model_think;
-		ent->nextthink = level.time + FRAMETIME;
+		ent->nextthink = level.time + 0.1f;
 	}
 	else
 	{
@@ -4063,7 +4063,7 @@ void SP_misc_model (edict_t *ent)
 	{
 		ent->s.renderfx2 |= RF2_MODULUS_FRAME;
 		ent->think = misc_model_think;
-		ent->nextthink = level.time + FRAMETIME;
+		ent->nextthink = level.time + 0.1f;
 	}
 
 	if (ent->spawnflags & 2)

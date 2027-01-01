@@ -882,21 +882,23 @@ void G_RunFrame (void)
 	}
 
 
-	// do character sighting/memory stuff
-	// snap, enabled this for AI in multiplayer
-	if ((maxclients->value > 1) /*&& !(deathmatch->value)*/)
-	{	// coop server, do more checking here
+	// do character sighting/memory stuff & combat AI at 10 Hz stock cadence
+	if (IsKeyFrame())
+	{
+		// snap, enabled this for AI in multiplayer
+		if ((maxclients->value > 1) /*&& !(deathmatch->value)*/)
+		{	// coop server, do more checking here
 
-		// snap-commented this too
-		//if (dedicated->value)
-			AI_UpdateCharacterMemories( 256 );
+			// snap-commented this too
+			//if (dedicated->value)
+				AI_UpdateCharacterMemories( 256 );
 
+		}
+
+		// Process Generic Combat AI layer
+
+		AI_ProcessCombat ();
 	}
-
-
-	// Process Generic Combat AI layer
-
-	AI_ProcessCombat ();
 
 
 	//
@@ -1060,7 +1062,7 @@ void G_RunFrame (void)
 			}
 		}
 
-		if (ent->svflags & SVF_MONSTER)
+		if ((ent->svflags & SVF_MONSTER) && IsKeyFrame())
 		{
 //			float	alpha;
 
@@ -1153,8 +1155,9 @@ void G_RunFrame (void)
 		{
 			G_RunEntity (ent);
 
-			// Ridah, fast walking speed
-			if (	(ent->cast_info.aiflags & AI_FASTWALK)
+			// Ridah, fast walking speed (paced at 10 Hz so high sv_fps doesn't run think 4x)
+			if (	IsKeyFrame()
+				&&	(ent->cast_info.aiflags & AI_FASTWALK)
 				&&	(ent->svflags & SVF_MONSTER)
 				&&	(ent->cast_info.currentmove)
 //				&&	(ent->cast_info.currentmove->frame->aifunc == ai_run)

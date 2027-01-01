@@ -1059,8 +1059,9 @@ void G_RunFrame (void)
 		{
 			G_RunEntity (ent);
 
-			// Ridah, fast walking speed
-			if (	(ent->cast_info.aiflags & AI_FASTWALK)
+			// Ridah, fast walking speed (paced at 10 Hz so high sv_fps doesn't run think 4x)
+			if (	IsKeyFrame()
+				&&	(ent->cast_info.aiflags & AI_FASTWALK)
 				&&	(ent->svflags & SVF_MONSTER)
 				&&	(ent->cast_info.currentmove)
 //				&&	(ent->cast_info.currentmove->frame->aifunc == ai_run)

@@ -357,12 +357,12 @@ foundspot:
 
 		pitch_diff = AngleDiff( ent->s.angles[PITCH], angles[PITCH] );
 
-		if (fabs(pitch_diff) > 120*FRAMETIME)
+		if (fabs(pitch_diff) > 120 * 0.1f)
 		{
 			if (pitch_diff > 0)
-				pitch_diff =  120*FRAMETIME;
+				pitch_diff =  120 * 0.1f;
 			else
-				pitch_diff = -120*FRAMETIME;
+				pitch_diff = -120 * 0.1f;
 		}
 
 //		if (pitch_diff)

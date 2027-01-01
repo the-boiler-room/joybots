@@ -535,7 +535,7 @@ void think_fan (edict_t *self)
 		self->s.frame = 0;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void radio_die (edict_t *self, edict_t *inflictor, edict_t *attacker, int damage, vec3_t point, int mdx_part, int mdx_subobject);
@@ -565,7 +565,7 @@ void SP_props_fan (edict_t *self)
 	self->surfacetype = SURF_METAL_L;
 	gi.linkentity (self);
 
-	self->nextthink = level.time + FRAMETIME *2;
+	self->nextthink = level.time + 0.1f;
 	self->think = think_fan;
 }
 
@@ -587,7 +587,7 @@ void think_aircon (edict_t *self)
 		self->s.frame = 0;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void SP_props_aircon (edict_t *self)
@@ -611,7 +611,7 @@ void SP_props_aircon (edict_t *self)
 	self->surfacetype = SURF_METAL_L;
 	gi.linkentity (self);
 	
-	self->nextthink = level.time + FRAMETIME *2;
+	self->nextthink = level.time + 0.1f;
 	self->think = think_aircon;
 }
 
@@ -2674,7 +2674,7 @@ void think_bum2b (edict_t *self);
 
 void think_bum1a (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 17)
     {
@@ -2697,7 +2697,7 @@ void think_bum1a (edict_t *self)
 
 void think_bum1b (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 74)
     {
@@ -2715,7 +2715,7 @@ void think_bum1b (edict_t *self)
 
 void think_bum2a (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 117)
     {
@@ -2738,7 +2738,7 @@ void think_bum2a (edict_t *self)
 
 void think_bum2b (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 218)
 	{
@@ -2799,7 +2799,7 @@ void SP_cast_buma (edict_t *self)
 	gi.linkentity (self);
 
 	self->think = think_bum1a;
-	self->nextthink = level.time + 2 * FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void SP_cast_bumb (edict_t *self)
@@ -2847,7 +2847,7 @@ void SP_cast_bumb (edict_t *self)
 
 	self->s.frame = 75;
 	self->think = think_bum2b;
-	self->nextthink = level.time + 2 * FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 // END JOSEPH
 
@@ -4534,6 +4534,8 @@ void rat_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *surf
 
 void rat_go (edict_t *self)
 {
+	qboolean fullthink = IsKeyFrame();
+
 	if (self->option)
 	{	
 		cvar_t	*props; 
@@ -4542,80 +4544,87 @@ void rat_go (edict_t *self)
 		
 		if (!props->value)
 		{
-			self->nextthink = level.time + (FRAMETIME * 10);
+			self->nextthink = level.time + 1;
 			return;
 		}
 	}
 	
 	if (self->debugprint != 1)
-	M_walkmove (self, self->healspeed, 20 * 5 * FRAMETIME);
+		M_walkmove (self, self->s.angles[1], 20 * 5 * FRAMETIME);
 	
 	if (self->debugprint == 1)
 	{
-		if (self->s.frame < 8 || self->s.frame >= 17)
+		if (fullthink)
 		{
-			self->s.frame = 8;
-		}
-		else
-	{
-			self->s.frame++;
-
-			if (self->s.frame == 17)
+			if (self->s.frame < 8 || self->s.frame >= 17)
 			{
-				self->debugprint = 0;
+				self->s.frame = 8;
+			}
+			else
+			{
+				self->s.frame++;
+
+				if (self->s.frame == 17)
+				{
+					self->debugprint = 0;
+				}
 			}
 		}
 	}
 	else if (!VectorCompare(self->s.origin, self->s.old_origin))
 	{
-		if (self->s.frame <= 3)
+		if (fullthink)
 		{
-			self->s.frame++;
-		}
-		else
-		{
-			self->s.frame = 0;
-	}
-		
-		if (self->fxdensity++ >= self->deadticks)
-	{
-		self->deadticks = rand()&7;
-		self->healspeed += (rand()&31)-16;  
-		if (self->healspeed > 360)
-			self->healspeed = (self->healspeed - 360);
-		if (self->healspeed < 0)
-			self->healspeed = (self->healspeed + 360);
-		self->s.angles[1] = self->healspeed; 
-	}
+			if (self->s.frame <= 3)
+			{
+				self->s.frame++;
+			}
+			else
+			{
+				self->s.frame = 0;
+			}
+			
+			if (self->fxdensity++ >= self->deadticks)
+			{
+				self->deadticks = rand()&7;
+				self->s.angles[1] += (rand()&31)-16;  
+				if (self->s.angles[1] > 360)
+					self->s.angles[1] = (self->s.angles[1] - 360);
+				if (self->s.angles[1] < 0)
+					self->s.angles[1] = (self->s.angles[1] + 360);
+			}
 
-		if ((rand()&127) == 4)
-		{
-			self->debugprint = 1;
+			if ((rand()&127) == 4)
+			{
+				self->debugprint = 1;
+			}
 		}
 	}
 	else
 	{
-		if (self->s.frame <= 7 && self->s.frame >= 4)
+		if (fullthink)
 		{
-			self->s.frame++;
-		}
-		else
-		{
-			self->s.frame = 4;
+			if (self->s.frame <= 7 && self->s.frame >= 4)
+			{
+				self->s.frame++;
+			}
+			else
+			{
+				self->s.frame = 4;
+			}
 		}
 		
 		if (self->durationflag)
-			self->healspeed += 16;
+			self->s.angles[1] += 16 * 10 * FRAMETIME;
 		else
-			self->healspeed -= 16;
+			self->s.angles[1] -= 16 * 10 * FRAMETIME;
 
-		if (self->healspeed > 360)
-			self->healspeed = (self->healspeed - 360);
-		if (self->healspeed < 0)
-			self->healspeed = (self->healspeed + 360);
-		self->s.angles[1] = self->healspeed; 
+		if (self->s.angles[1] > 360)
+			self->s.angles[1] = (self->s.angles[1] - 360);
+		if (self->s.angles[1] < 0)
+			self->s.angles[1] = (self->s.angles[1] + 360);
 
-		M_walkmove (self, self->healspeed, 20 * 5 * FRAMETIME);	
+		M_walkmove (self, self->s.angles[1], 20 * 5 * FRAMETIME);	
 
 		if (!VectorCompare(self->s.origin, self->s.old_origin))
 		{
@@ -4670,6 +4679,7 @@ void SP_props_rat (edict_t *self)
 	self->deadticks = 1;
 	self->fxdensity = 0;
 	self->healspeed = rand()&360;
+	self->s.angles[1] = (float)(self->healspeed % 360);
 	self->debugprint = 0;
 	// Born left or right handed
 	self->durationflag = rand()&1;
@@ -4746,6 +4756,7 @@ void SP_props_rat_trigger (edict_t *self)
 	self->deadticks = 1;
 	self->fxdensity = 0;
 	self->healspeed = rand()&360;
+	self->s.angles[1] = (float)(self->healspeed % 360);
 	self->debugprint = 0;
 	// Born left or right handed
 	self->durationflag = rand()&1;
@@ -4808,7 +4819,7 @@ void rat_spawn_think (edict_t *self)
 			
 			if (!props->value)
 			{
-				self->nextthink = level.time + FRAMETIME * 50;
+				self->nextthink = level.time + 5;
 				return;
 			}
 		}
@@ -4842,7 +4853,7 @@ void rat_spawn_think (edict_t *self)
 					rat->option = self->option;
 					SP_props_rat(rat);
 					self->fxdensity--;
-					self->nextthink = level.time + FRAMETIME * 50;
+					self->nextthink = level.time + 5;
 					return;	
 				}
 
@@ -4851,7 +4862,7 @@ void rat_spawn_think (edict_t *self)
 		}	
 	}
 	
-	self->nextthink = level.time + FRAMETIME * 50;	// Ridah, increased this
+	self->nextthink = level.time + 5;	// Ridah, increased this
 }
 
 void rat_spawn_first_think (edict_t *self)
@@ -5107,7 +5118,7 @@ void think_roof_vent (edict_t *self)
 		self->s.frame = 0;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void SP_props_roof_vent (edict_t *self)
@@ -5139,7 +5150,7 @@ void SP_props_roof_vent (edict_t *self)
 	if (!self->health)
 		self->health = 25;
 
-	self->nextthink = level.time + FRAMETIME *2;
+	self->nextthink = level.time + 0.1f;
 	self->think = think_roof_vent;
 }
 
@@ -6315,7 +6326,7 @@ void think_deadguy_underwater (edict_t *self)
 		self->s.frame = 0;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void SP_props2_deadguy_underwater (edict_t *self)
@@ -6387,7 +6398,7 @@ void SP_props2_deadguy_underwater (edict_t *self)
 
 	self->s.renderfx2 |= RF2_NOSHADOW;
 	self->think = think_deadguy_underwater;
-	self->nextthink = level.time + (FRAMETIME*3);
+	self->nextthink = level.time + 0.1f;
 }
 
 /*QUAKED props2_deadgal_headless (0 .5 .8) (-32 -26 -7) (32 26 7)
@@ -6488,7 +6499,7 @@ void think_flag (edict_t *self)
 		self->s.frame = 0;
 	}
 
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 void SP_props2_flag (edict_t *self)
@@ -6538,7 +6549,7 @@ void SP_props2_flag (edict_t *self)
 	self->surfacetype = SURF_METAL_L;
 	gi.linkentity (self);
 
-	self->nextthink = level.time + FRAMETIME *2;
+	self->nextthink = level.time + 0.1f;
 	self->think = think_flag;
 }
 
@@ -6643,6 +6654,8 @@ void fish_touch (edict_t *self, edict_t *other, cplane_t *plane, csurface_t *sur
 
 void fish_go (edict_t *self)
 {
+	qboolean fullthink = IsKeyFrame();
+
 	if (self->option)
 	{	
 		cvar_t	*props; 
@@ -6651,94 +6664,97 @@ void fish_go (edict_t *self)
 		
 		if (!props->value)
 		{
-			self->nextthink = level.time + (FRAMETIME * 10);
+			self->nextthink = level.time + 1;
 			return;
 		}
 	}
 	
 	self->waterlevel = 3;
-	M_walkmove (self, self->healspeed, 16 * FRAMETIME);
+	M_walkmove (self, self->s.angles[1], 16 * FRAMETIME);
 
 	if (!VectorCompare(self->s.origin, self->s.old_origin))
 	{
-		if (self->s.frame <= 1)
+		if (fullthink)
 		{
-			self->s.frame++;
-		}
-		else
-		{
-			self->s.frame = 0;
-		}
-	
-	if (self->fxdensity++ >= self->deadticks)
-	{
-		vec3_t		point;
-		int			cont;
-		int			cangoup = 0;
-		int			cangodown = 0;
-
-		point[0] = self->s.origin[0];
-		point[1] = self->s.origin[1];
-		point[2] = self->s.origin[2] + self->maxs[2] - 2;	
-		cont = gi.pointcontents (point);
-
-		if (cont & MASK_WATER)
-			cangoup = 1;
-
-		point[0] = self->s.origin[0];
-		point[1] = self->s.origin[1];
-		point[2] = self->s.origin[2] + self->mins[2] - 4;	
-		cont = gi.pointcontents (point);		
-
-		if (cont & MASK_WATER)
-			cangodown = 1;
-
-		self->deadticks = rand()&7;
-		self->healspeed += (rand()&7)-4;  
+			if (self->s.frame <= 1)
+			{
+				self->s.frame++;
+			}
+			else
+			{
+				self->s.frame = 0;
+			}
 		
-		if (self->deadticks > 3)
-		{
-			if (cangodown)
-				self->s.origin[2] -= 0.5;
+			if (self->fxdensity++ >= self->deadticks)
+			{
+				vec3_t		point;
+				int			cont;
+				int			cangoup = 0;
+				int			cangodown = 0;
+
+				point[0] = self->s.origin[0];
+				point[1] = self->s.origin[1];
+				point[2] = self->s.origin[2] + self->maxs[2] - 2;	
+				cont = gi.pointcontents (point);
+
+				if (cont & MASK_WATER)
+					cangoup = 1;
+
+				point[0] = self->s.origin[0];
+				point[1] = self->s.origin[1];
+				point[2] = self->s.origin[2] + self->mins[2] - 4;	
+				cont = gi.pointcontents (point);		
+
+				if (cont & MASK_WATER)
+					cangodown = 1;
+
+				self->deadticks = rand()&7;
+				self->s.angles[1] += (rand()&7)-4;  
+				
+				if (self->deadticks > 3)
+				{
+					if (cangodown)
+						self->s.origin[2] -= 0.5;
+				}
+				else
+				{
+					if (cangoup)
+						self->s.origin[2] += 0.5;
+				}
+				
+				if (self->s.angles[1] > 360)
+					self->s.angles[1] = (self->s.angles[1] - 360);
+				if (self->s.angles[1] < 0)
+					self->s.angles[1] = (self->s.angles[1] + 360);
+			}
 		}
-		else
-		{
-			if (cangoup)
-				self->s.origin[2] += 0.5;
-		}
-		
-		if (self->healspeed > 360)
-			self->healspeed = (self->healspeed - 360);
-		if (self->healspeed < 0)
-			self->healspeed = (self->healspeed + 360);
-		
-		self->s.angles[1] = self->healspeed; 
-	}
 	}
 	else
 	{
-		if (self->s.frame <= 1)
+		if (fullthink)
 		{
-			self->s.frame++;
-		}
-		else
-		{
-			self->s.frame = 0;
+			if (self->s.frame <= 1)
+			{
+				self->s.frame++;
+			}
+			else
+			{
+				self->s.frame = 0;
+			}
 		}
 		
 		if (self->durationflag)
-			self->healspeed += 8;
+			self->s.angles[1] += 8 * 10 * FRAMETIME;
 		else
-			self->healspeed -= 8;
+			self->s.angles[1] -= 8 * 10 * FRAMETIME;
 
-		if (self->healspeed > 360)
-			self->healspeed = (self->healspeed - 360);
-		if (self->healspeed < 0)
-			self->healspeed = (self->healspeed + 360);
-		self->s.angles[1] = self->healspeed; 
+		if (self->s.angles[1] > 360)
+			self->s.angles[1] = (self->s.angles[1] - 360);
+		if (self->s.angles[1] < 0)
+			self->s.angles[1] = (self->s.angles[1] + 360);
 
 		self->waterlevel = 3;
-		M_walkmove (self, self->healspeed, 16 * FRAMETIME);	
+		M_walkmove (self, self->s.angles[1], 16 * FRAMETIME);	
 
 		if (!VectorCompare(self->s.origin, self->s.old_origin))
 		{
@@ -6790,6 +6806,7 @@ void SP_props2_fish (edict_t *self)
 	self->deadticks = 1;
 	self->fxdensity = 0;
 	self->healspeed = rand()&360;
+	self->s.angles[1] = (float)(self->healspeed % 360);
 	self->debugprint = 0;
 	// Born left or right handed
 	self->durationflag = rand()&1;
@@ -6868,6 +6885,7 @@ void SP_props2_fish_trigger (edict_t *self)
 	self->deadticks = 1;
 	self->fxdensity = 0;
 	self->healspeed = rand()&360;
+	self->s.angles[1] = (float)(self->healspeed % 360);
 	self->debugprint = 0;
 	// Born left or right handed
 	self->durationflag = rand()&1;
@@ -6930,7 +6948,7 @@ void fish_spawn_think (edict_t *self)
 			
 			if (!props->value)
 			{
-				self->nextthink = level.time + FRAMETIME * 50;
+				self->nextthink = level.time + 5;
 				return;
 			}
 		}
@@ -6962,7 +6980,7 @@ void fish_spawn_think (edict_t *self)
 					fish->option = self->option;
 					SP_props2_fish(fish);
 					self->fxdensity--;
-					self->nextthink = level.time + FRAMETIME * 50;
+					self->nextthink = level.time + 5;
 					return;	
 				}
 
@@ -6971,7 +6989,7 @@ void fish_spawn_think (edict_t *self)
 		}	
 	}
 	
-	self->nextthink = level.time + FRAMETIME * 10;	
+	self->nextthink = level.time + 1;	
 }
 
 void fish_spawn_first_think (edict_t *self)
@@ -7191,7 +7209,7 @@ model="models\props\sign\sign.mdx;models\props\sign\bar.mdx;models\props\sign\ch
 */
 void think_sign (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 40)
 	{
@@ -7253,7 +7271,7 @@ void SP_props2_sign (edict_t *self)
 	gi.linkentity (self);
 
 	self->think = think_sign;
-	self->nextthink = level.time + 2 * FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 /*QUAKED props2_lighthouse_beam (0 .5 .8) (-16 -16 -88) (16 16 -40)
@@ -7270,7 +7288,7 @@ void think_lighthouse_beam (edict_t *self)
 {
 	self->nextthink = level.time + FRAMETIME;
  
-	self->s.angles[1] += 3;
+	self->s.angles[1] += 3 * 10 * FRAMETIME;
 
 	if (self->handle)
 	{
@@ -7538,7 +7556,7 @@ model="models\props\buoya\buoy.mdx"
 
 void think_buoya (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 49)
 	{
@@ -7590,7 +7608,7 @@ void SP_props2_buoy_animate (edict_t *self)
 	gi.linkentity (self);
 
 	self->think = think_buoya;
-	self->nextthink = level.time + 2 * FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 
 	//AddLightSource(self);
 }
@@ -7637,7 +7655,7 @@ model="models\props\clothes\"
 
 void think_clothesline (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 19)
 	{
@@ -7675,7 +7693,7 @@ void SP_props2_clothesline (edict_t *self)
 	if (!(self->spawnflags & DONOTMOVE))
 	{
 		self->think = think_clothesline;
-		self->nextthink = level.time + 2 * FRAMETIME;
+		self->nextthink = level.time + 0.1f;
 	}
 }
 
@@ -7893,7 +7911,7 @@ model="models\props\boata\boat.mdx"
 
 void think_boat_a (edict_t *self)
 {
-	self->nextthink = level.time + FRAMETIME;
+	self->nextthink = level.time + 0.1f;
  
 	if (self->s.frame < 49)
 	{
@@ -7977,7 +7995,7 @@ void SP_props2_boat_animate (edict_t *self)
 	gi.linkentity (self);
 
 	self->think = think_boat_a;
-	self->nextthink = level.time + 2 * FRAMETIME;
+	self->nextthink = level.time + 0.1f;
 }
 
 /*QUAKED props2_helicopter_animate (0 .5 .8) (-16 -16 -16) (16 16 16)
