@@ -2225,7 +2225,7 @@ void trashcan_fall_final (edict_t *self)
 		{
 			ratio = 500 / (float)self->mass;
 			AngleVectors(self->s.angles, forward, NULL, NULL);
-			M_walkmove (self, vectoyaw(forward), 20 * ratio * FRAMETIME);
+			M_walkmove (self, vectoyaw(forward), 20 * ratio * 0.1f);
 		}
 	}
 

@@ -3895,21 +3895,62 @@ void molotov_Explode (edict_t *ent)
 	if (!ent->waterlevel){
 		{
 			// MH: make sure there's space for the flame
-			// KPX: pull back off impact walls/floors BEFORE findradius & CanDamage so
-			// flush brush hits never start in solid and silently fail line-of-sight checks.
-			vec3_t mins, maxs;
-			VectorSet(mins, -16, -16, 0);
-			VectorSet(maxs, 16, 16, 24);
-			VectorMA (ent->s.origin, -FRAMETIME, ent->velocity, origin);
-			tr = gi.trace( origin, mins, maxs, ent->s.origin, ent, MASK_SOLID );
-			if (!tr.startsolid)
-				VectorCopy(tr.endpos, origin);
+			// KPX: pull back off impact walls/corners/ceilings BEFORE findradius & CanDamage so
+			// flush brush hits never start in solid or trap ThrowFlamingStuff chunks.
+			vec3_t mins, maxs, back_pos, vel_dir;
+			float speed = VectorLength (ent->velocity);
+			float back_dist = speed * 0.1f;
+			if (back_dist > 64.0f)
+				back_dist = 64.0f;
+			VectorSet (mins, -16, -16, 0);
+			VectorSet (maxs, 16, 16, 24);
+			if (speed > 1.0f)
+			{
+				VectorScale (ent->velocity, 1.0f / speed, vel_dir);
+				VectorMA (ent->s.origin, -back_dist, vel_dir, back_pos);
+			}
 			else
-				VectorCopy(ent->s.origin, origin);
-			VectorCopy(origin, probe_up);
+			{
+				VectorClear (vel_dir);
+				VectorCopy (ent->s.origin, back_pos);
+			}
+			tr = gi.trace (back_pos, mins, maxs, ent->s.origin, ent, MASK_SOLID);
+			if (!tr.startsolid)
+			{
+				VectorCopy (tr.endpos, origin);
+			}
+			else
+			{
+				vec3_t small_mins, small_maxs, cand;
+				VectorSet (small_mins, -4, -4, -4);
+				VectorSet (small_maxs, 4, 4, 4);
+				VectorCopy (ent->s.origin, origin);
+				if (VectorLength (ent->movedir) > 0.1f)
+				{
+					VectorMA (ent->s.origin, 16.0f, ent->movedir, cand);
+					tr = gi.trace (cand, small_mins, small_maxs, ent->s.origin, ent, MASK_SOLID);
+					if (!tr.startsolid)
+						VectorCopy (tr.endpos, origin);
+					else
+					{
+						vec3_t pstart;
+						VectorMA (ent->s.origin, 2.0f, ent->movedir, pstart);
+						tr = gi.trace (pstart, vec3_origin, vec3_origin, cand, ent, MASK_SOLID);
+						if (!tr.startsolid)
+							VectorCopy (tr.endpos, origin);
+					}
+				}
+				else if (speed > 1.0f)
+				{
+					tr = gi.trace (back_pos, small_mins, small_maxs, ent->s.origin, ent, MASK_SOLID);
+					if (!tr.startsolid)
+						VectorCopy (tr.endpos, origin);
+				}
+			}
+			VectorCopy (origin, probe_up);
 			probe_up[2] += 12.0f;
-			tr = gi.trace( origin, vec3_origin, vec3_origin, probe_up, ent, MASK_SOLID );
-			VectorCopy(tr.endpos, ent->s.origin);
+			tr = gi.trace (origin, vec3_origin, vec3_origin, probe_up, ent, MASK_SOLID);
+			VectorCopy (tr.endpos, ent->s.origin);
 		}
 
 		while (e = findradius(e, ent->s.origin, ent->dmg_radius))
@@ -4003,6 +4044,11 @@ static void molotov_Touch (edict_t *ent, edict_t *other, cplane_t *plane, csurfa
 			return;
 		}
 	}*/
+
+	if (plane && VectorLength (plane->normal) > 0.1f)
+		VectorCopy (plane->normal, ent->movedir);
+	else
+		VectorClear (ent->movedir);
 
 	ent->enemy = other;
 	molotov_Explode (ent);
